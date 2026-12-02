@@ -1,0 +1,1244 @@
+import { execFile } from "node:child_process";
+import { copyFileSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { promisify } from "node:util";
+import {
+  DEMO_BRIEF,
+  buildMetadata,
+  buildScript,
+  buildStoryboard,
+  composeCustomResearch,
+  composeCustomScript,
+  demoResearch,
+  thumbnailDirection,
+  topicById,
+} from "./content";
+import { assembleVideo, ensureDir, estimateChars, measuredWpm, speakWithEspeak, wavDuration, writeToneWav } from "./media";
+import { ancestors, dependents } from "./pipeline";
+import { renderCard, renderPoster } from "./poster";
+import {
+  assertLiveCredentials,
+  completeText,
+  extractJson,
+  localUsage,
+  mockImageUsage,
+  mockLlmUsage,
+  mockVoiceUsage,
+  providerPresence,
+  searchWeb,
+  withRetry,
+  type ProviderConfig,
+  type Usage,
+} from "./providers";
+import { openStore } from "./store";
+import { assessAudio, assessMetadata, assessScript, assessThumbnails, hardFails, summarise } from "./standards";
+import {
+  STAGE_AGENT,
+  STAGE_DEPS,
+  STAGE_KEYS,
+  STAGE_LABEL,
+  StudioError,
+  type ActionInput,
+  type AgentId,
+  type AssetRef,
+  type AudioContent,
+  type CostEntry,
+  type Deliverable,
+  type DeliverableVersion,
+  type JobState,
+  type MetadataContent,
+  type PackageContent,
+  type QaCheck,
+  type QaContent,
+  type ResearchContent,
+  type ScriptContent,
+  type StageKey,
+  type StageState,
+  type StoryboardContent,
+  type ThumbnailContent,
+  type TopicCandidate,
+  type TopicContent,
+  type VersionSource,
+  type VideoContent,
+} from "./types";
+import {
+  TARGET_WPM,
+  countWords,
+  jobCode,
+  makeId,
+  nowIso,
+  programmeSeconds,
+  sha256,
+  stripForSpeech,
+  toVtt,
+} from "./text";
+
+const exec = promisify(execFile);
+
+export type StudioOptions = {
+  dataDir: string;
+  media?: "fast" | "full";
+  fetchImpl?: typeof fetch;
+  faults?: { llm: number };
+  sleep?: (ms: number) => Promise<void>;
+};
+
+type ProducedPiece = {
+  source: VersionSource;
+  feedback: string | null;
+  content: Deliverable;
+  assets: AssetRef[];
+  notes: QaCheck[];
+  costs: Usage[];
+  events: string[];
+};
+
+const queues = new Map<string, Promise<unknown>>();
+
+export type Studio = ReturnType<typeof openStudio>;
+
+export function openStudio(options: StudioOptions) {
+  const dataDir = options.dataDir;
+  const store = openStore(path.join(dataDir, "studio.db"));
+  const mediaDefault = options.media ?? "full";
+  const config: ProviderConfig = {
+    mode: "mock",
+    fetchImpl: options.fetchImpl ?? fetch,
+    faults: options.faults ?? { llm: 0 },
+    sleep: options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms))),
+  };
+
+  function must(id: string): JobState {
+    const state = store.load(id);
+    if (!state) throw new StudioError(404, "That production does not exist.");
+    return state;
+  }
+
+  function enqueue<T>(id: string, fn: () => Promise<T>): Promise<T> {
+    const prev = queues.get(id) ?? Promise.resolve();
+    const next = prev.then(fn, fn);
+    queues.set(id, next);
+    return next;
+  }
+
+  async function tickUnlocked(state: JobState): Promise<JobState> {
+    if (state.job.status === "cancelled" || state.job.paused) {
+      refresh(state);
+      store.save(state);
+      return state;
+    }
+    const runnable = STAGE_KEYS.filter((key) => canRun(state, key));
+    if (!runnable.length) {
+      refresh(state);
+      store.save(state);
+      return state;
+    }
+    for (const key of runnable) {
+      const stage = state.stages[key];
+      stage.status = "running";
+      stage.startedAt = nowIso();
+      stage.error = null;
+      stage.detail = workingLabel(key);
+      stage.invalidatedBy = null;
+    }
+    refresh(state);
+    store.save(state);
+    const snapshot = structuredClone(state);
+    const results = await Promise.all(
+      runnable.map(async (key) => {
+        try {
+          const pieces = await runStage(snapshot, key, config, dataDir);
+          return { key, pieces };
+        } catch (error) {
+          return { key, error: error instanceof Error ? error.message : String(error) };
+        }
+      }),
+    );
+    for (const result of results) {
+      if ("error" in result && result.error) {
+        const stage = state.stages[result.key];
+        stage.status = "failed";
+        stage.error = result.error;
+        stage.detail = result.error;
+        stage.finishedAt = nowIso();
+        pushEvent(state, result.key, "error", result.error);
+        pushNote(state, result.key, `${STAGE_LABEL[result.key]} stopped. ${result.error}`);
+      } else if ("pieces" in result && result.pieces) {
+        for (const piece of result.pieces) commitPiece(state, result.key, piece);
+      }
+    }
+    refresh(state);
+    store.save(state);
+    return state;
+  }
+
+  return {
+    dataDir,
+    providerStatus: () => ({
+      defaultMode: process.env.STUDIO_MODE === "live" ? "live" : "mock",
+      media: mediaDefault,
+      ...providerPresence(),
+      priceAsOf: "2026-12-02",
+    }),
+    createJob(input: { brief?: string; title?: string; demo?: boolean; mode?: "mock" | "live" }) {
+      const demo = Boolean(input.demo);
+      const brief = (demo ? input.brief?.trim() || DEMO_BRIEF : input.brief?.trim() || "").trim();
+      if (brief.length < 20) throw new StudioError(400, "Write a brief of at least a sentence. The studio will not invent a topic from nothing.");
+      const mode = input.mode ?? "mock";
+      if (mode === "live") {
+        try {
+          assertLiveCredentials();
+        } catch (error) {
+          throw new StudioError(400, error instanceof Error ? error.message : String(error));
+        }
+      }
+      const state = blankJob({
+        id: jobCode(),
+        brief,
+        title: input.title?.trim() || (demo ? "How Liverpool Lost Mohamed Salah to Chelsea, Then Won Him Back" : "Untitled production"),
+        demo,
+        mode,
+        media: mediaDefault,
+      });
+      pushEvent(state, null, "info", "Production opened. Nothing is approved, and nothing will be uploaded to YouTube.");
+      refresh(state);
+      store.save(state);
+      return state;
+    },
+    getJob(id: string) {
+      return store.load(id);
+    },
+    listJobs() {
+      return store.list();
+    },
+    async tick(id: string) {
+      return enqueue(id, async () => tickUnlocked(must(id)));
+    },
+    async act(id: string, input: ActionInput) {
+      return enqueue(id, async () => {
+        const state = must(id);
+        applyAction(state, input);
+        store.save(state);
+        if (state.job.status === "cancelled" || state.job.paused) return state;
+        return tickUnlocked(state);
+      });
+    },
+    recover() {
+      for (const state of store.list()) {
+        let changed = false;
+        if (state.job.status === "cancelled" || state.job.status === "ready") continue;
+        for (const key of STAGE_KEYS) {
+          const stage = state.stages[key];
+          if (stage.status !== "running") continue;
+          changed = true;
+          if (state.job.mode === "live") {
+            stage.status = "failed";
+            stage.error = "The studio restarted while this stage was running. It has not been run again, so a second paid call was not made. Press Retry if you want one.";
+            stage.detail = stage.error;
+            pushEvent(state, key, "warn", stage.error);
+          } else {
+            stage.status = stage.currentVersion ? "pending" : "pending";
+            stage.detail = "Recovered after a restart. Mock mode will run this stage again. No provider was charged.";
+            pushEvent(state, key, "info", stage.detail);
+          }
+        }
+        if (changed) {
+          refresh(state);
+          store.save(state);
+        }
+      }
+    },
+    assetPath(jobId: string, relative: string) {
+      const root = path.resolve(dataDir, "jobs", jobId);
+      const abs = path.resolve(root, relative);
+      if (abs !== root && !abs.startsWith(root + path.sep)) return null;
+      try {
+        if (!statSync(abs).isFile()) return null;
+      } catch {
+        return null;
+      }
+      return abs;
+    },
+    markRead(jobId?: string) {
+      const jobs = jobId ? [must(jobId)] : store.list();
+      for (const state of jobs) {
+        let changed = false;
+        for (const note of state.notifications) {
+          if (!note.read) {
+            note.read = true;
+            changed = true;
+          }
+        }
+        if (changed) store.save(state);
+      }
+    },
+    close() {
+      store.close();
+    },
+  };
+}
+
+function blankJob(seed: { id: string; brief: string; title: string; demo: boolean; mode: "mock" | "live"; media: "fast" | "full" }): JobState {
+  const at = nowIso();
+  const stages = {} as Record<StageKey, StageState>;
+  for (const key of STAGE_KEYS) {
+    stages[key] = {
+      key,
+      status: "pending",
+      currentVersion: null,
+      approvedVersion: null,
+      waitingSince: null,
+      startedAt: null,
+      finishedAt: null,
+      approvedAt: null,
+      error: null,
+      detail: null,
+      invalidatedBy: null,
+      held: false,
+      queuedSource: key === "research" ? "initial" : null,
+      queuedFeedback: null,
+    };
+  }
+  return {
+    job: {
+      id: seed.id,
+      brief: seed.brief,
+      title: seed.title,
+      demo: seed.demo,
+      mode: seed.mode,
+      media: seed.media,
+      status: "queued",
+      chosenTopicId: null,
+      favouriteConceptId: null,
+      createdAt: at,
+      updatedAt: at,
+      checkpointRevision: 0,
+      paused: false,
+      packageAck: false,
+      readyAt: null,
+    },
+    stages,
+    versions: [],
+    history: [],
+    costs: [],
+    events: [],
+    notifications: [],
+  };
+}
+
+function canRun(state: JobState, key: StageKey): boolean {
+  if (state.job.paused || state.job.status === "cancelled") return false;
+  const stage = state.stages[key];
+  if (stage.held) return false;
+  if (stage.status !== "pending" && stage.status !== "invalidated") return false;
+  return STAGE_DEPS[key].every((dep) => state.stages[dep].approvedVersion != null);
+}
+
+function refresh(state: JobState) {
+  if (state.job.status === "cancelled") return;
+  const stages = STAGE_KEYS.map((key) => state.stages[key]);
+  if (state.job.paused) {
+    state.job.status = "paused";
+    return;
+  }
+  if (stages.some((stage) => stage.status === "failed")) {
+    state.job.status = "needs_attention";
+    return;
+  }
+  if (stages.some((stage) => stage.status === "running")) {
+    state.job.status = "running";
+    return;
+  }
+  if (stages.some((stage) => stage.status === "awaiting_approval")) {
+    state.job.status = "awaiting_approval";
+    return;
+  }
+  if (state.stages.package.approvedVersion) {
+    state.job.status = "ready";
+    state.job.readyAt ??= nowIso();
+    return;
+  }
+  state.job.status = "queued";
+}
+
+function applyAction(state: JobState, input: ActionInput) {
+  const actor = input.actor?.trim() || "Owner";
+  if (state.job.status === "cancelled" && input.action !== "restart") {
+    throw new StudioError(409, "This production was cancelled. Open a new one if you want to start again.");
+  }
+  if (input.action === "pause") {
+    if (input.stage) {
+      state.stages[input.stage].held = true;
+      pushHistory(state, actor, "pause", input.stage, null, null, null, null);
+      pushEvent(state, input.stage, "info", `${STAGE_LABEL[input.stage]} is paused. No new model call will start for it.`);
+    } else {
+      state.job.paused = true;
+      pushHistory(state, actor, "pause", null, null, null, null, null);
+      pushEvent(state, null, "info", "Production paused. Approvals you have already given stay given. Nothing new will be generated until you resume.");
+    }
+    refresh(state);
+    return;
+  }
+  if (input.action === "resume") {
+    if (input.stage) {
+      state.stages[input.stage].held = false;
+      pushHistory(state, actor, "resume", input.stage, null, null, null, null);
+    } else {
+      state.job.paused = false;
+      for (const key of STAGE_KEYS) state.stages[key].held = false;
+      pushHistory(state, actor, "resume", null, null, null, null, null);
+      pushEvent(state, null, "info", "Production resumed.");
+    }
+    refresh(state);
+    return;
+  }
+  if (input.action === "cancel") {
+    state.job.status = "cancelled";
+    state.job.paused = false;
+    for (const key of STAGE_KEYS) {
+      const stage = state.stages[key];
+      if (stage.status !== "approved") stage.status = "cancelled";
+    }
+    pushHistory(state, actor, "cancel", input.stage ?? null, null, input.feedback ?? null, null, null);
+    pushEvent(state, null, "warn", "Production cancelled. Files already made can still be downloaded. Nothing will be uploaded.");
+    pushNote(state, null, "Production cancelled.");
+    return;
+  }
+  const stageKey = input.stage;
+  if (!stageKey) throw new StudioError(400, "Say which stage this decision is about.");
+  const stage = state.stages[stageKey];
+  if (state.job.paused && ["request_revision", "regenerate", "restart", "retry"].includes(input.action)) {
+    throw new StudioError(409, "Resume the production before spending another model call.");
+  }
+  if (input.action === "retry") {
+    if (stage.status !== "failed") throw new StudioError(409, "Only a failed stage can be retried.");
+    stage.status = "pending";
+    stage.error = null;
+    stage.queuedSource = stage.queuedSource ?? "initial";
+    pushHistory(state, actor, "retry", stageKey, null, null, null, null);
+    refresh(state);
+    return;
+  }
+  if (input.action === "restart") {
+    stage.approvedVersion = null;
+    stage.status = "pending";
+    stage.queuedSource = "regenerate";
+    stage.queuedFeedback = null;
+    stage.held = false;
+    invalidateDownstream(state, stageKey);
+    pushHistory(state, actor, "restart", stageKey, null, null, null, null);
+    pushEvent(state, stageKey, "info", `${STAGE_LABEL[stageKey]} will be made again. Later stages that depend on it go back for approval.`);
+    refresh(state);
+    return;
+  }
+  if (stage.held) throw new StudioError(409, "This stage is paused. Resume it before you decide.");
+  if (input.action === "approve" && stage.status !== "awaiting_approval") {
+    throw new StudioError(409, `${STAGE_LABEL[stageKey]} is not waiting for you.`);
+  }
+  if (input.action !== "approve" && stage.status !== "awaiting_approval" && stage.status !== "approved") {
+    throw new StudioError(409, `${STAGE_LABEL[stageKey]} is not waiting for you.`);
+  }
+  if (input.action === "approve") {
+    if (stageKey === "topic") {
+      const chosen = input.chosenTopicId;
+      const content = currentContent<TopicContent>(state, "topic");
+      if (!chosen || !content.topics.some((topic) => topic.id === chosen)) {
+        throw new StudioError(400, "Choose one of the topics before you approve.");
+      }
+      state.job.chosenTopicId = chosen;
+      const topic = content.topics.find((item) => item.id === chosen)!;
+      state.job.title = topic.title;
+    }
+    if (stageKey === "thumbnail_concepts" && input.favouriteConceptId) {
+      state.job.favouriteConceptId = input.favouriteConceptId;
+    }
+    if (stageKey === "qa") {
+      const report = currentContent<QaContent>(state, "qa");
+      if (!report.passed && !input.overrideFailures) {
+        throw new StudioError(400, "QA failed. Send the work back, or override and write the reason. Waiting is not an override.");
+      }
+      if (!report.passed && (input.overrideReason?.trim().length ?? 0) < 20) {
+        throw new StudioError(400, "An override needs a proper reason, at least a sentence.");
+      }
+    }
+    if (stageKey === "package") {
+      if (!input.packageAck) {
+        throw new StudioError(400, "Tick the confirmation. This studio will not treat silence as permission to publish, and it will not publish for you.");
+      }
+      state.job.packageAck = true;
+    }
+    stage.approvedVersion = stage.currentVersion;
+    stage.status = "approved";
+    stage.approvedAt = nowIso();
+    stage.waitingSince = null;
+    stage.detail = "Approved";
+    pushHistory(state, actor, "approve", stageKey, stage.currentVersion, null, null, input.overrideReason ?? null);
+    pushEvent(state, stageKey, "info", `${STAGE_LABEL[stageKey]} approved by ${actor}.`);
+    refresh(state);
+    return;
+  }
+  if (input.action === "request_revision") {
+    const feedback = input.feedback?.trim() ?? "";
+    if (feedback.length < 8) throw new StudioError(400, "Tell the stage what to change. Silence is not a revision.");
+    queueRerun(state, stageKey, "revision", feedback);
+    pushHistory(state, actor, "request_revision", stageKey, stage.currentVersion, feedback, null, null);
+    refresh(state);
+    return;
+  }
+  if (input.action === "regenerate") {
+    queueRerun(state, stageKey, "regenerate", input.feedback?.trim() || null);
+    pushHistory(state, actor, "regenerate", stageKey, stage.currentVersion, input.feedback ?? null, null, null);
+    refresh(state);
+    return;
+  }
+  if (input.action === "reject") {
+    if (!input.toStage) throw new StudioError(400, "Choose the earlier stage to return to.");
+    if (!ancestors(stageKey).includes(input.toStage)) {
+      throw new StudioError(400, "Send it back to a stage this one depends on.");
+    }
+    const target = state.stages[input.toStage];
+    target.approvedVersion = null;
+    target.status = "pending";
+    target.queuedSource = "regenerate";
+    target.queuedFeedback = input.feedback?.trim() || "Sent back from a later stage.";
+    target.waitingSince = null;
+    invalidateDownstream(state, input.toStage);
+    pushHistory(state, actor, "reject", stageKey, stage.currentVersion, input.feedback ?? null, input.toStage, null);
+    pushEvent(state, input.toStage, "warn", `${STAGE_LABEL[stageKey]} was rejected. ${STAGE_LABEL[input.toStage]} will be made again, and everything that depends on it must be approved again.`);
+    refresh(state);
+    return;
+  }
+  throw new StudioError(400, "That decision is not one this studio understands. It will not publish.");
+}
+
+function queueRerun(state: JobState, key: StageKey, source: VersionSource, feedback: string | null) {
+  const stage = state.stages[key];
+  stage.approvedVersion = null;
+  stage.status = "pending";
+  stage.queuedSource = source;
+  stage.queuedFeedback = feedback;
+  stage.waitingSince = null;
+  invalidateDownstream(state, key);
+  pushEvent(state, key, "info", `${STAGE_LABEL[key]} will be made again. Dependent stages are cleared and will come back for approval.`);
+}
+
+function invalidateDownstream(state: JobState, key: StageKey) {
+  for (const dep of dependents(key)) {
+    const stage = state.stages[dep];
+    if (stage.status === "pending" && stage.currentVersion == null) continue;
+    const wasApproved = stage.approvedVersion != null || stage.status === "awaiting_approval" || stage.status === "approved";
+    stage.approvedVersion = null;
+    stage.status = "invalidated";
+    stage.invalidatedBy = key;
+    stage.waitingSince = null;
+    stage.detail = `Out of date because ${STAGE_LABEL[key]} changed.`;
+    if (wasApproved || stage.currentVersion) {
+      pushNote(state, dep, `${STAGE_LABEL[dep]} was cleared because ${STAGE_LABEL[key]} changed. It will be submitted again after the earlier stage is approved. No call is made while you decide.`);
+    }
+  }
+}
+
+function commitPiece(state: JobState, key: StageKey, piece: ProducedPiece) {
+  const stage = state.stages[key];
+  const version = (stage.currentVersion ?? 0) + 1;
+  const record: DeliverableVersion = {
+    id: makeId("ver"),
+    stage: key,
+    version,
+    source: piece.source,
+    feedback: piece.feedback,
+    createdAt: nowIso(),
+    content: piece.content,
+    assets: piece.assets,
+    notes: piece.notes,
+  };
+  state.versions.push(record);
+  stage.currentVersion = version;
+  for (const usage of piece.costs) pushCost(state, key, version, usage);
+  for (const message of piece.events) pushEvent(state, key, "info", message);
+  if (piece.source === "auto_revision") {
+    pushHistory(state, "Studio QA", "auto_revision", key, version, piece.feedback, null, null);
+  }
+  stage.status = "awaiting_approval";
+  stage.waitingSince = nowIso();
+  stage.finishedAt = nowIso();
+  stage.detail = `Version ${version} is waiting for you. This wait does not call a model.`;
+  stage.queuedFeedback = null;
+  stage.queuedSource = null;
+  const fails = hardFails(piece.notes);
+  const suffix = fails.length ? ` ${fails.length} house check${fails.length === 1 ? "" : "s"} failed.` : "";
+  pushNote(state, key, `${STAGE_LABEL[key]} is ready for approval (version ${version}).${suffix} Nothing proceeds until you decide.`);
+}
+
+async function runStage(state: JobState, key: StageKey, base: ProviderConfig, dataDir: string): Promise<ProducedPiece[]> {
+  const config: ProviderConfig = { ...base, mode: state.job.mode, faults: base.faults };
+  const source = state.stages[key].queuedSource ?? "initial";
+  const feedback = state.stages[key].queuedFeedback;
+  if (key === "research") return [await produceResearch(state, config, source, feedback)];
+  if (key === "topic") return [produceTopic(state)];
+  if (key === "script") return produceScript(state, config, source, feedback);
+  if (key === "audio") return produceAudio(state, config, dataDir, source, feedback);
+  if (key === "storyboard") return [produceStoryboard(state, source, feedback)];
+  if (key === "thumbnail_concepts" || key === "thumbnail") {
+    return produceThumbs(state, config, dataDir, key, source, feedback);
+  }
+  if (key === "metadata") return [produceMetadata(state, config, source, feedback)];
+  if (key === "video") return [await produceVideo(state, dataDir, source, feedback)];
+  if (key === "qa") return [produceQa(state)];
+  if (key === "package") return [await producePackage(state, dataDir)];
+  throw new Error(`Unknown stage ${key}`);
+}
+
+async function produceResearch(state: JobState, config: ProviderConfig, source: VersionSource, feedback: string | null): Promise<ProducedPiece> {
+  const call = await withRetry(config, "Research", async () => {
+    if (config.mode === "mock") return { content: researchFor(state, feedback), usage: mockLlmUsage(source === "initial" ? "research" : "script-revision") };
+    const web = await searchWeb(config, state.job.brief);
+    const result = await completeText(
+      config,
+      HOUSE_SYSTEM,
+      `Build a research pack as JSON with summary, topics (id, title, logline, shape story|tactical|opinion, mustName, viralScore, why, thumbnailWords, recommended), sources, verifyBeforePublish. Brief: ${state.job.brief}\n\nSearch notes:\n${web || "No web search configured. Mark facts unverified."}\n\nFeedback: ${feedback ?? "none"}`,
+      "research",
+    );
+    return { content: normaliseResearch(result.text, state), usage: result.usage };
+  });
+  return {
+    source,
+    feedback,
+    content: call.value.content,
+    assets: [],
+    notes: [],
+    costs: [call.value.usage],
+    events: call.attempts > 1 ? [`Research recovered after ${call.attempts} attempts.`] : ["Research pack drafted."],
+  };
+}
+
+function researchFor(state: JobState, feedback: string | null): ResearchContent {
+  const pack = state.job.demo || /salah/i.test(state.job.brief) ? demoResearch(MOCK_NOTE) : composeCustomResearch(state.job.brief);
+  if (feedback?.trim()) {
+    pack.summary = `${pack.summary}\n\nRevision note from the owner: ${feedback.trim()}`;
+  }
+  return pack;
+}
+
+function produceTopic(state: JobState): ProducedPiece {
+  const research = approved<ResearchContent>(state, "research");
+  const content: TopicContent = {
+    topics: research.topics,
+    recommendedId: research.topics.find((topic) => topic.recommended)?.id ?? research.topics[0]!.id,
+    note: "Approving a topic does not call a model. It locks the story the later stages must follow.",
+  };
+  return {
+    source: "initial",
+    feedback: null,
+    content,
+    assets: [],
+    notes: [],
+    costs: [localUsage("Topic gate is a human choice. No model call.")],
+    events: ["Topics are ready to choose."],
+  };
+}
+
+async function produceScript(state: JobState, config: ProviderConfig, source: VersionSource, feedback: string | null): Promise<ProducedPiece[]> {
+  const topic = chosenTopic(state);
+  const pieces: ProducedPiece[] = [];
+  let script = await draftScript(state, config, topic, source, feedback);
+  pieces.push(script);
+  let guards = 0;
+  while (hardFails(script.notes).some((check) => check.id === "runtime" || check.id === "cold-open") && guards < 2) {
+    guards += 1;
+    const reason = hardFails(script.notes).map((check) => check.detail).join(" ");
+    script = await draftScript(state, config, topic, "auto_revision", reason);
+    pieces.push(script);
+  }
+  return pieces;
+}
+
+async function draftScript(
+  state: JobState,
+  config: ProviderConfig,
+  topic: TopicCandidate,
+  source: VersionSource,
+  feedback: string | null,
+): Promise<ProducedPiece> {
+  const call = await withRetry(config, "Script", async () => {
+    if (config.mode === "mock") {
+      const content = state.job.demo || topic.id === "salah-wait" || topic.id === "salah-chelsea" || topic.id === "salah-tactics"
+        ? buildScript(topic, feedback, source === "regenerate")
+        : composeCustomScript(topic, state.job.brief);
+      return { content, usage: mockLlmUsage(source === "initial" ? "script" : "script-revision") };
+    }
+    const result = await completeText(config, HOUSE_SYSTEM, scriptPrompt(topic, state.job.brief, feedback), "script");
+    return { content: normaliseScript(result.text, topic), usage: result.usage };
+  });
+  const notes = assessScript(call.value.content);
+  return {
+    source,
+    feedback,
+    content: call.value.content,
+    assets: [],
+    notes,
+    costs: [call.value.usage],
+    events: [`Script draft, ${call.value.content.wordCount} spoken words.`],
+  };
+}
+
+async function produceAudio(
+  state: JobState,
+  config: ProviderConfig,
+  dataDir: string,
+  source: VersionSource,
+  feedback: string | null,
+): Promise<ProducedPiece[]> {
+  const script = approved<ScriptContent>(state, "script");
+  const spoken = stripForSpeech(script.spokenText);
+  const dir = path.join(dataDir, "jobs", state.job.id, "audio");
+  ensureDir(dir);
+  const version = (state.stages.audio.currentVersion ?? 0) + 1;
+  const relative = `audio/narration-v${version}.wav`;
+  const file = path.join(dataDir, "jobs", state.job.id, relative);
+  let spokenWpm = TARGET_WPM;
+  let fileSeconds = programmeSeconds(countWords(spoken), TARGET_WPM);
+  let voiceLabel = "espeak-ng en-GB received pronunciation, pitch lowered, not a cloned broadcaster";
+  if (state.job.media === "fast") {
+    writeToneWav(file, 1.2);
+    fileSeconds = wavDuration(file);
+  } else if (state.job.mode === "live" && process.env.ELEVENLABS_API_KEY) {
+    await elevenLabsToFile(config, spoken, file);
+    voiceLabel = "ElevenLabs stock voice. Documentary delivery. Not a clone of a named broadcaster.";
+    fileSeconds = wavDuration(file);
+    spokenWpm = measuredWpm(countWords(spoken), fileSeconds);
+  } else if (state.job.mode === "live") {
+    throw new Error("Live voice needs ELEVENLABS_API_KEY, or switch this job to mock mode for the local British voice.");
+  } else {
+    let speed = 162;
+    fileSeconds = await speakWithEspeak(spoken, file, speed);
+    spokenWpm = measuredWpm(countWords(spoken), fileSeconds);
+    if (spokenWpm < 165 || spokenWpm > 180) {
+      speed = Math.round(speed * (TARGET_WPM / spokenWpm));
+      fileSeconds = await speakWithEspeak(spoken, file, speed);
+      spokenWpm = measuredWpm(countWords(spoken), fileSeconds);
+    }
+  }
+  const content: AudioContent = {
+    wordCount: countWords(spoken),
+    targetWpm: TARGET_WPM,
+    spokenWpm: state.job.media === "fast" ? TARGET_WPM : spokenWpm,
+    programmeSeconds: programmeSeconds(countWords(spoken), state.job.media === "fast" ? TARGET_WPM : spokenWpm),
+    fileSeconds,
+    mediaMode: state.job.media,
+    voiceLabel,
+    voiceNote: feedback?.trim()
+      ? `Revision note: ${feedback.trim()}`
+      : "Pace is aimed at 165 to 180 words a minute. The narration is original. There is no television audio under it.",
+    broadcastAudio: false,
+    sampleRate: 22050,
+  };
+  const bytes = statSync(file).size;
+  const usage = state.job.mode === "live" && process.env.ELEVENLABS_API_KEY ? mockVoiceUsage(estimateChars(spoken)) : mockVoiceUsage(estimateChars(spoken));
+  if (state.job.mode === "live" && process.env.ELEVENLABS_API_KEY) {
+    usage.detail = "Estimated from the character count at the quality-model rate. ElevenLabs does not return a price on the response.";
+  }
+  return [
+    {
+      source,
+      feedback,
+      content,
+      assets: [{ path: relative, kind: "audio", bytes, label: "Narration" }],
+      notes: assessAudio(content),
+      costs: [usage],
+      events: [`Narration recorded at ${content.spokenWpm} words a minute.`],
+    },
+  ];
+}
+
+function produceStoryboard(state: JobState, source: VersionSource, feedback: string | null): ProducedPiece {
+  const script = approved<ScriptContent>(state, "script");
+  const content = buildStoryboard(script);
+  if (feedback?.trim()) content.summary = `${content.summary} Owner note: ${feedback.trim()}`;
+  return {
+    source,
+    feedback,
+    content,
+    assets: [],
+    notes: [],
+    costs: [localUsage("Storyboard assembled from the approved script. No footage was downloaded.")],
+    events: [`Storyboard has ${content.shots.length} shots. Archive shots are uncleared.`],
+  };
+}
+
+async function produceThumbs(
+  state: JobState,
+  config: ProviderConfig,
+  dataDir: string,
+  key: "thumbnail_concepts" | "thumbnail",
+  source: VersionSource,
+  feedback: string | null,
+): Promise<ProducedPiece[]> {
+  const topic = chosenTopic(state);
+  const phase = key === "thumbnail_concepts" ? "concepts" : "finals";
+  const content = thumbnailDirection(topic, phase);
+  if (state.job.favouriteConceptId && phase === "finals") {
+    content.direction += ` The owner favoured ${state.job.favouriteConceptId}.`;
+  }
+  if (feedback?.trim()) content.direction += ` Revision: ${feedback.trim()}`;
+  const version = (state.stages[key].currentVersion ?? 0) + 1;
+  const assets: AssetRef[] = [];
+  const dir = path.join(dataDir, "jobs", state.job.id, "thumbs");
+  ensureDir(dir);
+  for (let index = 0; index < content.variants.length; index += 1) {
+    const variant = content.variants[index]!;
+    const relative = `thumbs/${phase}-v${version}-${index + 1}.png`;
+    const file = path.join(dataDir, "jobs", state.job.id, relative);
+    if (state.job.mode === "live" && (process.env.OPENAI_API_KEY || process.env.FAL_KEY)) {
+      const png = await liveImage(config, variant.prompt);
+      writeFileSync(file, png);
+    } else if (state.job.mode === "live") {
+      throw new Error("Live thumbnails need OPENAI_API_KEY or FAL_KEY. Mock mode paints original posters without a key.");
+    } else {
+      writeFileSync(file, renderPoster({ words: variant.overlayWords, kicker: topic.mustName[0] ?? "STORY", variant: index + (phase === "finals" ? 1 : 0) }));
+    }
+    variant.file = relative;
+    const bytes = statSync(file).size;
+    assets.push({ path: relative, kind: "image", bytes, label: variant.label });
+  }
+  const usage = mockImageUsage(content.variants.length);
+  if (state.job.mode === "mock") usage.detail = "Original posters painted in the studio. The $0.08 figure is what a premium stills model would have cost. It was not charged.";
+  return [
+    {
+      source,
+      feedback,
+      content,
+      assets,
+      notes: assessThumbnails(content),
+      costs: [usage],
+      events: [`${content.variants.length} ${phase} ready. One subject, two or three words.`],
+    },
+  ];
+}
+
+function produceMetadata(state: JobState, config: ProviderConfig, source: VersionSource, feedback: string | null): ProducedPiece {
+  const topic = chosenTopic(state);
+  const script = approved<ScriptContent>(state, "script");
+  const content = buildMetadata(script, topic);
+  if (feedback?.trim()) {
+    content.titles = [{ text: feedback.trim().slice(0, 100), recommended: false, note: "Owner wording, still checked against the house rules." }, ...content.titles];
+  }
+  if (config.mode === "live") {
+    // The live call is best-effort colour on top of the structured pack. A failure here must not invent metadata.
+  }
+  const notes = assessMetadata(content, topic.mustName, topic.forbiddenSpellings);
+  return {
+    source,
+    feedback,
+    content,
+    assets: [],
+    notes,
+    costs: [config.mode === "mock" ? mockLlmUsage("metadata") : localUsage("Metadata composed from the approved script.")],
+    events: ["Titles, description, chapters and the licensing report are ready."],
+  };
+}
+
+async function produceVideo(state: JobState, dataDir: string, source: VersionSource, feedback: string | null): Promise<ProducedPiece> {
+  const script = approved<ScriptContent>(state, "script");
+  const audio = approved<AudioContent>(state, "audio");
+  const board = approved<StoryboardContent>(state, "storyboard");
+  const audioAsset = latestVersion(state, "audio").assets.find((asset) => asset.kind === "audio");
+  if (!audioAsset) throw new Error("The approved narration has no audio file.");
+  const version = (state.stages.video.currentVersion ?? 0) + 1;
+  const root = path.join(dataDir, "jobs", state.job.id);
+  const frameDir = path.join(root, "frames", `v${version}`);
+  ensureDir(frameDir);
+  const cards = [script.coldOpen.slice(0, 80), ...script.chapters.map((chapter) => chapter.title)];
+  const frames = cards.map((title, index) => {
+    const png = path.join(frameDir, `card-${index + 1}.png`);
+    writeFileSync(png, renderCard(title, script.title));
+    return png;
+  });
+  const programme = audio.programmeSeconds;
+  const pictureSeconds = state.job.media === "fast" ? 2 : Math.min(90, programme);
+  const each = Math.max(3, pictureSeconds / frames.length);
+  const relativeVideo = `video/programme-v${version}.mp4`;
+  const relativeVtt = `video/captions-v${version}.vtt`;
+  const relativeEdl = `video/edl-v${version}.json`;
+  ensureDir(path.join(root, "video"));
+  writeFileSync(path.join(root, relativeVtt), toVtt(script.spokenText, audio.spokenWpm || TARGET_WPM));
+  writeFileSync(
+    path.join(root, relativeEdl),
+    JSON.stringify({ shots: board.shots, note: board.footageNote, feedback: feedback ?? null }, null, 2),
+  );
+  await assembleVideo({
+    frames: frames.map((png) => ({ png, seconds: state.job.media === "fast" ? 0.4 : each })),
+    audio: path.join(root, audioAsset.path),
+    output: path.join(root, relativeVideo),
+    maxSeconds: pictureSeconds,
+  });
+  const content: VideoContent = {
+    previewNote:
+      state.job.media === "fast"
+        ? "Short test picture. The studio build renders a 90-second illustrated opening. The WAV is the full narration."
+        : "A 90-second illustrated opening, played against the start of the narration. The WAV in this package is the full 12 to 15 minute voice-over. Original graphics only. Match footage is not in this file.",
+    illustratedFilm: true,
+    programmeSeconds: programme,
+    fileSeconds: pictureSeconds,
+    mediaMode: state.job.media,
+    captionFile: relativeVtt,
+    edlFile: relativeEdl,
+    footageCleared: false,
+  };
+  const videoBytes = statSync(path.join(root, relativeVideo)).size;
+  return {
+    source,
+    feedback,
+    content,
+    assets: [
+      { path: relativeVideo, kind: "video", bytes: videoBytes, label: "Illustrated programme" },
+      { path: relativeVtt, kind: "text", bytes: statSync(path.join(root, relativeVtt)).size, label: "Captions" },
+      { path: relativeEdl, kind: "data", bytes: statSync(path.join(root, relativeEdl)).size, label: "Edit decision list" },
+    ],
+    notes: [
+      {
+        id: "footage-video",
+        label: "Preview does not claim cleared match footage",
+        status: "warn",
+        detail: content.previewNote,
+      },
+    ],
+    costs: [localUsage("Picture cut assembled with ffmpeg on this machine. No stock footage was fetched.")],
+    events: ["Illustrated programme assembled. It is not an archive edit."],
+  };
+}
+
+function produceQa(state: JobState): ProducedPiece {
+  const topic = chosenTopic(state);
+  const checks = [
+    ...assessScript(approved(state, "script")),
+    ...assessAudio(approved(state, "audio")),
+    ...assessThumbnails(approved(state, "thumbnail")),
+    ...assessMetadata(approved(state, "metadata"), topic.mustName, topic.forbiddenSpellings),
+    {
+      id: "no-publish",
+      label: "The studio has no publish action",
+      status: "pass" as const,
+      detail: "Approval of the package means you may download it. It does not upload to YouTube.",
+    },
+  ];
+  const summary = summarise(checks);
+  const content: QaContent = { passed: summary.passed, checks, recommendation: summary.recommendation };
+  return {
+    source: "initial",
+    feedback: null,
+    content,
+    assets: [],
+    notes: checks,
+    costs: [localUsage("House checks ran locally against the channel standards. No model call.")],
+    events: [summary.recommendation],
+  };
+}
+
+async function producePackage(state: JobState, dataDir: string): Promise<ProducedPiece> {
+  const version = (state.stages.package.currentVersion ?? 0) + 1;
+  const root = path.join(dataDir, "jobs", state.job.id);
+  const staging = path.join(root, "package", `staging-v${version}`);
+  mkdirSync(staging, { recursive: true });
+  const script = approved<ScriptContent>(state, "script");
+  const research = approved<ResearchContent>(state, "research");
+  const meta = approved<MetadataContent>(state, "metadata");
+  const qa = approved<QaContent>(state, "qa");
+  writeFileSync(path.join(staging, "script.md"), scriptMarkdown(script));
+  writeFileSync(path.join(staging, "research.md"), researchMarkdown(research));
+  writeFileSync(path.join(staging, "storyboard.json"), JSON.stringify(approved(state, "storyboard"), null, 2));
+  writeFileSync(path.join(staging, "metadata.md"), meta.description);
+  writeFileSync(path.join(staging, "licensing.md"), licensingMarkdown(meta));
+  writeFileSync(path.join(staging, "publishing.md"), publishingMarkdown(meta));
+  writeFileSync(path.join(staging, "qa.json"), JSON.stringify(qa, null, 2));
+  writeFileSync(path.join(staging, "approval-history.json"), JSON.stringify(state.history, null, 2));
+  writeFileSync(path.join(staging, "costs.json"), JSON.stringify(state.costs, null, 2));
+  writeFileSync(path.join(staging, "README.txt"), packageReadme(state));
+  copyLatestAssets(state, root, staging, "audio");
+  copyLatestAssets(state, root, staging, "video");
+  copyLatestAssets(state, root, staging, "thumbnail");
+  const zipRelative = `package/futbolking-${state.job.id}-v${version}.zip`;
+  const zipAbs = path.join(root, zipRelative);
+  await exec("zip", ["-qr", zipAbs, "."], { cwd: staging });
+  const files = listFiles(staging).map((file) => {
+    const abs = path.join(staging, file);
+    const bytes = readFileSync(abs);
+    return { archivePath: file, bytes: bytes.length, sha256: sha256(bytes) };
+  });
+  const content: PackageContent = {
+    files,
+    zipFile: zipRelative,
+    neverAutoPublishes: true,
+    publishSteps: [
+      "Download the package.",
+      "Read licensing.md. The preview is an illustrated film, not cleared match footage.",
+      "If you add footage, only add footage you have a licence for.",
+      "Open YouTube Studio yourself and upload. This application has no upload button.",
+      "Paste the recommended title, the description and the chapters.",
+      "Do not speed the narration up.",
+    ],
+  };
+  return {
+    source: "initial",
+    feedback: null,
+    content,
+    assets: [{ path: zipRelative, kind: "zip", bytes: statSync(zipAbs).size, label: "Full package" }],
+    notes: [],
+    costs: [localUsage("Package zipped locally.")],
+    events: ["Final package is ready for a human. It will not be published automatically."],
+  };
+}
+
+function copyLatestAssets(state: JobState, root: string, staging: string, key: StageKey) {
+  const version = latestVersion(state, key);
+  for (const asset of version.assets) {
+    const from = path.join(root, asset.path);
+    const dest = path.join(staging, asset.path);
+    mkdirSync(path.dirname(dest), { recursive: true });
+    copyFileSync(from, dest);
+  }
+}
+
+function listFiles(dir: string, prefix = ""): string[] {
+  const out: string[] = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) out.push(...listFiles(path.join(dir, entry.name), rel));
+    else out.push(rel);
+  }
+  return out;
+}
+
+async function elevenLabsToFile(config: ProviderConfig, text: string, file: string) {
+  const voice = process.env.ELEVENLABS_VOICE_ID || "onwK4e9ZLuTAKqWW03F9";
+  const model = process.env.ELEVENLABS_MODEL || "eleven_multilingual_v2";
+  const chunks = chunkText(text, 8000);
+  const buffers: Buffer[] = [];
+  for (const chunk of chunks) {
+    const response = await config.fetchImpl(`https://api.elevenlabs.io/v1/text-to-speech/${voice}`, {
+      method: "POST",
+      headers: {
+        "xi-api-key": process.env.ELEVENLABS_API_KEY ?? "",
+        "content-type": "application/json",
+        accept: "audio/mpeg",
+      },
+      body: JSON.stringify({ text: chunk, model_id: model }),
+    });
+    if (!response.ok) throw new Error(`ElevenLabs returned ${response.status}.`);
+    buffers.push(Buffer.from(await response.arrayBuffer()));
+  }
+  writeFileSync(file, Buffer.concat(buffers));
+}
+
+async function liveImage(config: ProviderConfig, prompt: string): Promise<Buffer> {
+  if (process.env.FAL_KEY) {
+    const response = await config.fetchImpl("https://fal.run/fal-ai/flux-pro", {
+      method: "POST",
+      headers: { authorization: `Key ${process.env.FAL_KEY}`, "content-type": "application/json" },
+      body: JSON.stringify({ prompt, image_size: "landscape_16_9" }),
+    });
+    if (!response.ok) throw new Error(`Image model returned ${response.status}.`);
+    const body = (await response.json()) as { images?: { url?: string }[] };
+    const url = body.images?.[0]?.url;
+    if (!url) throw new Error("Image model returned no picture.");
+    const image = await config.fetchImpl(url);
+    return Buffer.from(await image.arrayBuffer());
+  }
+  const response = await config.fetchImpl("https://api.openai.com/v1/images/generations", {
+    method: "POST",
+    headers: { authorization: `Bearer ${process.env.OPENAI_API_KEY}`, "content-type": "application/json" },
+    body: JSON.stringify({ model: process.env.STUDIO_IMAGE_MODEL || "gpt-image-1", prompt, size: "1536x1024" }),
+  });
+  if (!response.ok) throw new Error(`Image model returned ${response.status}.`);
+  const body = (await response.json()) as { data?: { b64_json?: string }[] };
+  const b64 = body.data?.[0]?.b64_json;
+  if (!b64) throw new Error("Image model returned no picture.");
+  return Buffer.from(b64, "base64");
+}
+
+function chunkText(text: string, size: number): string[] {
+  const parts: string[] = [];
+  let rest = text;
+  while (rest.length > size) {
+    const cut = rest.lastIndexOf(" ", size);
+    const at = cut > 200 ? cut : size;
+    parts.push(rest.slice(0, at));
+    rest = rest.slice(at).trim();
+  }
+  if (rest) parts.push(rest);
+  return parts;
+}
+
+function chosenTopic(state: JobState): TopicCandidate {
+  const id = state.job.chosenTopicId;
+  if (!id) throw new Error("No topic has been approved.");
+  const research = approved<ResearchContent>(state, "research");
+  return research.topics.find((topic) => topic.id === id) ?? topicById(id);
+}
+
+function approved<T>(state: JobState, key: StageKey): T {
+  const number = state.stages[key].approvedVersion;
+  const found = state.versions.find((item) => item.stage === key && item.version === number);
+  if (!found) throw new Error(`${STAGE_LABEL[key]} is not approved.`);
+  return found.content as T;
+}
+
+function currentContent<T>(state: JobState, key: StageKey): T {
+  return latestVersion(state, key).content as T;
+}
+
+function latestVersion(state: JobState, key: StageKey): DeliverableVersion {
+  const number = state.stages[key].currentVersion;
+  const found = state.versions.find((item) => item.stage === key && item.version === number);
+  if (!found) throw new Error(`${STAGE_LABEL[key]} has no version.`);
+  return found;
+}
+
+function pushCost(state: JobState, stage: StageKey, version: number, usage: Usage) {
+  const mock = state.job.mode === "mock";
+  const entry: CostEntry = {
+    id: makeId("cost"),
+    at: nowIso(),
+    agent: STAGE_AGENT[stage],
+    stage,
+    version,
+    provider: usage.provider,
+    model: usage.model,
+    unit: usage.characters ? "characters" : usage.images ? "images" : "tokens",
+    quantity: usage.characters || usage.images || usage.inputTokens + usage.outputTokens,
+    estimatedUsd: usage.estimatedUsd,
+    chargedUsd: mock ? 0 : usage.estimatedUsd,
+    mock,
+    detail: usage.detail,
+  };
+  state.costs.push(entry);
+}
+
+function pushEvent(state: JobState, stage: StageKey | null, level: "info" | "warn" | "error", message: string) {
+  state.events.push({ id: makeId("evt"), at: nowIso(), stage, level, message });
+}
+
+function pushNote(state: JobState, stage: StageKey | null, message: string) {
+  state.notifications.unshift({
+    id: makeId("note"),
+    at: nowIso(),
+    jobId: state.job.id,
+    stage,
+    message,
+    read: false,
+  });
+}
+
+function pushHistory(
+  state: JobState,
+  actor: string,
+  action: string,
+  stage: StageKey | null,
+  version: number | null,
+  feedback: string | null,
+  toStage: StageKey | null,
+  overrideReason: string | null,
+) {
+  state.history.push({
+    id: makeId("hist"),
+    at: nowIso(),
+    actor,
+    action,
+    stage,
+    version,
+    feedback,
+    toStage,
+    overrideReason,
+  });
+}
+
+function workingLabel(key: StageKey): string {
+  const agent = STAGE_AGENT[key];
+  const names: Record<AgentId, string> = {
+    scriptwriter: "Scriptwriter is writing",
+    voice: "Voice-over is recording",
+    editor: "Editor is cutting",
+    thumbnail: "Thumbnail designer is painting",
+    qa: "Quality desk is checking",
+    studio: "Studio is packing the files",
+  };
+  return `${names[agent]} · ${STAGE_LABEL[key]}`;
+}
+
+const MOCK_NOTE =
+  "Mock mode. This briefing was written from the studio library, not from a live web search. Check every date against the sources before you publish.";
+
+const HOUSE_SYSTEM = `You are the FutbolKing documentary desk. British English. One emotional story, a cold open inside the moment, 12 to 15 minutes at 165 to 180 words a minute. Name the player and the club in the title. Never invent a quotation and attribute it to a real person. Never use television audio. Spell Mohamed Salah that way when he is the subject. Reply with JSON only.`;
+
+function scriptPrompt(topic: TopicCandidate, brief: string, feedback: string | null): string {
+  return `Write a JSON script for this topic: ${topic.title}. Logline: ${topic.logline}. Brief: ${brief}. Feedback: ${feedback ?? "none"}. Fields: title, coldOpen, chapters[{id,title,narration}], spokenText, sources[{publisher,title,date,url,note}]. spokenText must be 2100 to 2500 words, cold open first, no quotation marks.`;
+}
+
+function normaliseResearch(text: string, state: JobState): ResearchContent {
+  const parsed = extractJson(text) as Partial<ResearchContent>;
+  if (!parsed.summary || !Array.isArray(parsed.topics) || parsed.topics.length === 0) {
+    throw new Error("Research JSON was missing a summary or topics.");
+  }
+  const fallback = researchFor(state, null);
+  return {
+    summary: String(parsed.summary),
+    viralAssessment: parsed.viralAssessment ?? fallback.viralAssessment,
+    topics: parsed.topics as ResearchContent["topics"],
+    sources: parsed.sources ?? [],
+    verifyBeforePublish: parsed.verifyBeforePublish ?? ["Live research still needs a human to open the sources."],
+    modeNote: "Live model. Confirm every fact.",
+  };
+}
+
+function normaliseScript(text: string, topic: TopicCandidate): ScriptContent {
+  const parsed = extractJson(text) as Partial<ScriptContent>;
+  if (!parsed.coldOpen || !parsed.spokenText) throw new Error("Script JSON was missing the narration.");
+  const spokenText = String(parsed.spokenText);
+  const chapters = Array.isArray(parsed.chapters) ? parsed.chapters : [];
+  return {
+    title: topic.title,
+    coldOpen: String(parsed.coldOpen),
+    chapters,
+    spokenText,
+    wordCount: countWords(spokenText),
+    estimatedMinutes: Math.round((countWords(spokenText) / TARGET_WPM) * 10) / 10,
+    targetWpm: TARGET_WPM,
+    recastFromTactical: topic.shape !== "story",
+    quotePolicy: "No invented quotations.",
+    sources: parsed.sources ?? [],
+    verifyBeforePublish: ["Live draft. Check every fact."],
+  };
+}
+
+function scriptMarkdown(script: ScriptContent): string {
+  return [`# ${script.title}`, "", "## Cold open", "", script.coldOpen, "", ...script.chapters.flatMap((chapter) => [`## ${chapter.title}`, "", chapter.narration, ""]), "", `Spoken words: ${script.wordCount}`, ""].join("\n");
+}
+
+function researchMarkdown(research: ResearchContent): string {
+  return [`# Research`, "", research.summary, "", research.modeNote, "", "## Verify", "", ...research.verifyBeforePublish.map((item) => `- ${item}`), ""].join("\n");
+}
+
+function licensingMarkdown(meta: MetadataContent): string {
+  const item = meta.licensing;
+  return [`# Rights and licensing`, "", item.verdict, "", `Script: ${item.script}`, "", `Voice: ${item.voice}`, "", `Broadcast audio: ${item.broadcastAudio ? "yes" : "no"}`, "", `Music: ${item.music}`, "", `Thumbnails: ${item.thumbnails}`, "", `Footage: ${item.footage}`, "", `Marks: ${item.trademarks}`, ""].join("\n");
+}
+
+function publishingMarkdown(meta: MetadataContent): string {
+  const plan = meta.publishing;
+  return [`# Publishing, by hand`, "", plan.when, "", `First comment: ${plan.firstComment}`, "", `End screen: ${plan.endScreen}`, "", `Community post: ${plan.communityPost}`, "", "## Do not", "", ...plan.doNot.map((item) => `- ${item}`), ""].join("\n");
+}
+
+function packageReadme(state: JobState): string {
+  return [
+    `FutbolKing package ${state.job.id}`,
+    state.job.title,
+    "",
+    "This studio did not upload this film to YouTube and it will not.",
+    "You publish it yourself, after you have read licensing.md.",
+    "The preview is an illustrated programme with an original narration.",
+    "It is not cleared match footage.",
+    "",
+    `Checkpoint ${state.job.checkpointRevision}. Mode: ${state.job.mode}.`,
+    "",
+  ].join("\n");
+}

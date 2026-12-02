@@ -1,0 +1,419 @@
+export const STAGE_KEYS = [
+  "research",
+  "topic",
+  "script",
+  "audio",
+  "storyboard",
+  "thumbnail_concepts",
+  "metadata",
+  "video",
+  "thumbnail",
+  "qa",
+  "package",
+] as const;
+
+export type StageKey = (typeof STAGE_KEYS)[number];
+
+export const STAGE_DEPS: Record<StageKey, StageKey[]> = {
+  research: [],
+  topic: ["research"],
+  script: ["topic"],
+  audio: ["script"],
+  storyboard: ["script"],
+  thumbnail_concepts: ["script"],
+  metadata: ["script"],
+  video: ["audio", "storyboard"],
+  thumbnail: ["thumbnail_concepts"],
+  qa: ["script", "audio", "storyboard", "video", "thumbnail", "metadata"],
+  package: ["qa"],
+};
+
+export type AgentId = "scriptwriter" | "voice" | "editor" | "thumbnail" | "qa" | "studio";
+
+export const STAGE_AGENT: Record<StageKey, AgentId> = {
+  research: "scriptwriter",
+  topic: "scriptwriter",
+  script: "scriptwriter",
+  audio: "voice",
+  storyboard: "editor",
+  thumbnail_concepts: "thumbnail",
+  metadata: "scriptwriter",
+  video: "editor",
+  thumbnail: "thumbnail",
+  qa: "qa",
+  package: "studio",
+};
+
+export const STAGE_LABEL: Record<StageKey, string> = {
+  research: "Research",
+  topic: "Topic",
+  script: "Script",
+  audio: "Audio",
+  storyboard: "Storyboard",
+  thumbnail_concepts: "Thumbnail concepts",
+  metadata: "Metadata",
+  video: "Video",
+  thumbnail: "Thumbnail",
+  qa: "QA",
+  package: "Final package",
+};
+
+export const AGENT_LABEL: Record<AgentId, string> = {
+  scriptwriter: "Scriptwriter & Research",
+  voice: "Voice-over",
+  editor: "Video Editor",
+  thumbnail: "Thumbnail Designer",
+  qa: "Quality desk",
+  studio: "Studio desk",
+};
+
+export type StageStatus =
+  | "pending"
+  | "running"
+  | "awaiting_approval"
+  | "approved"
+  | "paused"
+  | "invalidated"
+  | "failed"
+  | "cancelled";
+
+export type JobStatus =
+  | "queued"
+  | "running"
+  | "awaiting_approval"
+  | "paused"
+  | "needs_attention"
+  | "cancelled"
+  | "ready";
+
+export type VersionSource = "initial" | "revision" | "regenerate" | "auto_revision";
+
+export type Source = {
+  publisher: string;
+  title: string;
+  date: string;
+  url: string;
+  note: string;
+};
+
+export type TopicShape = "story" | "tactical" | "opinion";
+
+export type TopicCandidate = {
+  id: string;
+  title: string;
+  logline: string;
+  shape: TopicShape;
+  mustName: string[];
+  forbiddenSpellings: string[];
+  viralScore: number;
+  why: string;
+  thumbnailWords: string[][];
+  recommended: boolean;
+};
+
+export type ResearchContent = {
+  summary: string;
+  viralAssessment: {
+    score: number;
+    verdict: string;
+    matchesHits: string[];
+    risks: string[];
+    evergreen: boolean;
+  };
+  topics: TopicCandidate[];
+  sources: Source[];
+  verifyBeforePublish: string[];
+  modeNote: string;
+};
+
+export type TopicContent = {
+  topics: TopicCandidate[];
+  recommendedId: string;
+  note: string;
+};
+
+export type ScriptChapter = {
+  id: string;
+  title: string;
+  narration: string;
+  sources: Source[];
+};
+
+export type ScriptContent = {
+  title: string;
+  coldOpen: string;
+  chapters: ScriptChapter[];
+  spokenText: string;
+  wordCount: number;
+  estimatedMinutes: number;
+  targetWpm: number;
+  recastFromTactical: boolean;
+  quotePolicy: string;
+  sources: Source[];
+  verifyBeforePublish: string[];
+};
+
+export type AudioContent = {
+  wordCount: number;
+  targetWpm: number;
+  spokenWpm: number;
+  programmeSeconds: number;
+  fileSeconds: number;
+  mediaMode: "fast" | "full";
+  voiceLabel: string;
+  voiceNote: string;
+  broadcastAudio: boolean;
+  sampleRate: number;
+};
+
+export type Shot = {
+  number: number;
+  chapterId: string;
+  narration: string;
+  picture: string;
+  seconds: number;
+  rights: "original_graphic" | "needs_licensed_footage";
+  rightsNote: string;
+};
+
+export type StoryboardContent = {
+  summary: string;
+  shots: Shot[];
+  footageNote: string;
+};
+
+export type ThumbVariant = {
+  id: string;
+  label: string;
+  overlayWords: string[];
+  subjectCount: 1;
+  file?: string;
+  prompt: string;
+};
+
+export type ThumbnailContent = {
+  phase: "concepts" | "finals";
+  variants: ThumbVariant[];
+  direction: string;
+  likenessNote: string;
+};
+
+export type PublishingPlan = {
+  when: string;
+  firstComment: string;
+  endScreen: string;
+  communityPost: string;
+  doNot: string[];
+};
+
+export type LicensingReport = {
+  script: string;
+  voice: string;
+  broadcastAudio: boolean;
+  music: string;
+  thumbnails: string;
+  footageCleared: boolean;
+  footage: string;
+  trademarks: string;
+  verdict: string;
+};
+
+export type MetadataContent = {
+  titles: { text: string; recommended: boolean; note: string }[];
+  description: string;
+  tags: string[];
+  hashtags: string[];
+  chapters: { seconds: number; label: string }[];
+  publishing: PublishingPlan;
+  licensing: LicensingReport;
+};
+
+export type VideoContent = {
+  previewNote: string;
+  illustratedFilm: boolean;
+  programmeSeconds: number;
+  fileSeconds: number;
+  mediaMode: "fast" | "full";
+  captionFile: string;
+  edlFile: string;
+  footageCleared: false;
+};
+
+export type QaCheck = {
+  id: string;
+  label: string;
+  status: "pass" | "fail" | "warn";
+  detail: string;
+};
+
+export type QaContent = {
+  passed: boolean;
+  checks: QaCheck[];
+  recommendation: string;
+};
+
+export type PackageFile = {
+  archivePath: string;
+  bytes: number;
+  sha256: string;
+};
+
+export type PackageContent = {
+  files: PackageFile[];
+  zipFile: string;
+  publishSteps: string[];
+  neverAutoPublishes: true;
+};
+
+export type Deliverable =
+  | ResearchContent
+  | TopicContent
+  | ScriptContent
+  | AudioContent
+  | StoryboardContent
+  | ThumbnailContent
+  | MetadataContent
+  | VideoContent
+  | QaContent
+  | PackageContent;
+
+export type AssetRef = {
+  path: string;
+  kind: "audio" | "video" | "image" | "text" | "data" | "zip";
+  bytes: number;
+  label: string;
+};
+
+export type DeliverableVersion = {
+  id: string;
+  stage: StageKey;
+  version: number;
+  source: VersionSource;
+  feedback: string | null;
+  createdAt: string;
+  content: Deliverable;
+  assets: AssetRef[];
+  notes: QaCheck[];
+};
+
+export type StageState = {
+  key: StageKey;
+  status: StageStatus;
+  currentVersion: number | null;
+  approvedVersion: number | null;
+  waitingSince: string | null;
+  startedAt: string | null;
+  finishedAt: string | null;
+  approvedAt: string | null;
+  error: string | null;
+  detail: string | null;
+  invalidatedBy: StageKey | null;
+  held: boolean;
+  queuedSource: VersionSource | null;
+  queuedFeedback: string | null;
+};
+
+export type HistoryEntry = {
+  id: string;
+  at: string;
+  actor: string;
+  action: string;
+  stage: StageKey | null;
+  version: number | null;
+  feedback: string | null;
+  toStage: StageKey | null;
+  overrideReason: string | null;
+};
+
+export type CostEntry = {
+  id: string;
+  at: string;
+  agent: AgentId;
+  stage: StageKey;
+  version: number | null;
+  provider: string;
+  model: string;
+  unit: string;
+  quantity: number;
+  estimatedUsd: number;
+  chargedUsd: number;
+  mock: boolean;
+  detail: string;
+};
+
+export type StudioEvent = {
+  id: string;
+  at: string;
+  stage: StageKey | null;
+  level: "info" | "warn" | "error";
+  message: string;
+};
+
+export type StudioNotification = {
+  id: string;
+  at: string;
+  jobId: string;
+  stage: StageKey | null;
+  message: string;
+  read: boolean;
+};
+
+export type JobRecord = {
+  id: string;
+  brief: string;
+  title: string;
+  demo: boolean;
+  mode: "mock" | "live";
+  media: "fast" | "full";
+  status: JobStatus;
+  chosenTopicId: string | null;
+  favouriteConceptId: string | null;
+  createdAt: string;
+  updatedAt: string;
+  checkpointRevision: number;
+  paused: boolean;
+  packageAck: boolean;
+  readyAt: string | null;
+};
+
+export type JobState = {
+  job: JobRecord;
+  stages: Record<StageKey, StageState>;
+  versions: DeliverableVersion[];
+  history: HistoryEntry[];
+  costs: CostEntry[];
+  events: StudioEvent[];
+  notifications: StudioNotification[];
+};
+
+export type ActionName =
+  | "approve"
+  | "request_revision"
+  | "regenerate"
+  | "reject"
+  | "pause"
+  | "resume"
+  | "cancel"
+  | "restart"
+  | "retry";
+
+export type ActionInput = {
+  action: ActionName;
+  stage?: StageKey;
+  feedback?: string;
+  chosenTopicId?: string;
+  toStage?: StageKey;
+  overrideFailures?: boolean;
+  overrideReason?: string;
+  packageAck?: boolean;
+  favouriteConceptId?: string;
+  actor?: string;
+};
+
+export class StudioError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
