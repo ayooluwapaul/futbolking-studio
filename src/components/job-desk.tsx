@@ -1,0 +1,736 @@
+"use client";
+
+import Link from "next/link";
+import { useEffect, useMemo, useState } from "react";
+import { Button } from "@/components/ui/button";
+import { money, waitingFor, when } from "@/lib/utils";
+import { ancestors } from "@/studio/pipeline";
+import {
+  AGENT_LABEL,
+  STAGE_AGENT,
+  STAGE_KEYS,
+  STAGE_LABEL,
+  type AgentId,
+  type AudioContent,
+  type DeliverableVersion,
+  type JobState,
+  type MetadataContent,
+  type PackageContent,
+  type QaContent,
+  type ResearchContent,
+  type ScriptContent,
+  type StageKey,
+  type StoryboardContent,
+  type ThumbnailContent,
+  type TopicContent,
+  type VideoContent,
+} from "@/studio/types";
+
+const STATUS_WORD: Record<string, string> = {
+  pending: "Not started",
+  running: "Working",
+  awaiting_approval: "Needs you",
+  approved: "Approved",
+  paused: "Paused",
+  invalidated: "Out of date",
+  failed: "Failed",
+  cancelled: "Cancelled",
+};
+
+export function JobDesk({ id }: { id: string }) {
+  const [job, setJob] = useState<JobState | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [missing, setMissing] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [selected, setSelected] = useState<StageKey>("research");
+  const [topicId, setTopicId] = useState<string>("");
+  const [favouriteId, setFavouriteId] = useState<string>("");
+  const [feedback, setFeedback] = useState("");
+  const [rejectTo, setRejectTo] = useState<StageKey | "">("");
+  const [ack, setAck] = useState(false);
+  const [overrideReason, setOverrideReason] = useState("");
+  const [viewVersion, setViewVersion] = useState<number | null>(null);
+  const [panel, setPanel] = useState<"revise" | "reject" | null>(null);
+  const [booted, setBooted] = useState(false);
+
+  async function load() {
+    const response = await fetch(`/api/jobs/${id}`, { cache: "no-store" });
+    if (response.status === 404) {
+      setMissing(true);
+      return;
+    }
+    if (!response.ok) {
+      setError("The production could not be loaded.");
+      return;
+    }
+    const body = (await response.json()) as JobState;
+    setJob(body);
+    setError(null);
+  }
+
+  useEffect(() => {
+    let stop = false;
+    const run = () => {
+      if (!stop) void load();
+    };
+    run();
+    const timer = setInterval(run, job?.job.status === "running" || job?.job.status === "queued" ? 1200 : 4000);
+    return () => {
+      stop = true;
+      clearInterval(timer);
+    };
+    // Reload faster while a desk is working. The status is read from the latest job.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id, job?.job.status]);
+
+  const firstWaiting = job?.stages ? STAGE_KEYS.find((key) => job.stages[key].status === "awaiting_approval") : undefined;
+  useEffect(() => {
+    if (booted || !firstWaiting) return;
+    setSelected(firstWaiting);
+    setBooted(true);
+  }, [booted, firstWaiting]);
+
+  const version = useMemo(() => {
+    if (!job) return null;
+    const versions = job.versions.filter((item) => item.stage === selected);
+    const number = viewVersion ?? versions.at(-1)?.version ?? null;
+    return versions.find((item) => item.version === number) ?? null;
+  }, [job, selected, viewVersion]);
+
+  useEffect(() => {
+    setViewVersion(null);
+    setPanel(null);
+    setFeedback("");
+  }, [selected]);
+
+  useEffect(() => {
+    if (selected !== "topic" || !version || topicId) return;
+    const content = version.content as TopicContent;
+    if (content.recommendedId) setTopicId(content.recommendedId);
+  }, [selected, version, topicId]);
+
+  if (missing) {
+    return (
+      <p className="mt-10">
+        That production does not exist. <Link href="/">Back to the rundown.</Link>
+      </p>
+    );
+  }
+  if (!job) return <p className="mt-10 text-muted">Opening {id}…</p>;
+
+  const stage = job.stages[selected];
+  const versions = job.versions.filter((item) => item.stage === selected);
+  const estimated = job.costs.reduce((sum, cost) => sum + cost.estimatedUsd, 0);
+  const charged = job.costs.reduce((sum, cost) => sum + cost.chargedUsd, 0);
+  const qa = selected === "qa" ? (version?.content as QaContent | undefined) : undefined;
+  const qaFailed = Boolean(qa && !qa.passed);
+  const topicContent = selected === "topic" ? (version?.content as TopicContent | undefined) : undefined;
+  const chosenTopic = topicId || topicContent?.recommendedId || "";
+
+  async function act(body: Record<string, unknown>) {
+    setBusy(true);
+    setError(null);
+    const response = await fetch(`/api/jobs/${id}/actions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ actor: "Owner", stage: selected, ...body }),
+    });
+    const payload = await response.json();
+    setBusy(false);
+    if (!response.ok) {
+      setError(payload.error ?? "That decision was not saved.");
+      return;
+    }
+    setJob(payload);
+    setPanel(null);
+    setFeedback("");
+    const next = STAGE_KEYS.find((key) => payload.stages[key].status === "awaiting_approval");
+    if (next && body.action === "approve") setSelected(next);
+  }
+
+  return (
+    <main>
+      <p className="text-xs uppercase tracking-[0.18em] text-muted">
+        <Link href="/" className="hover:text-paper">
+          Rundown
+        </Link>{" "}
+        / {job.job.id} · {job.job.mode === "mock" ? "Mock" : "Live"} · checkpoint {job.job.checkpointRevision}
+      </p>
+      <div className="mt-2 flex flex-wrap items-end justify-between gap-4">
+        <h1 className="max-w-3xl font-serif text-3xl tracking-tight sm:text-4xl">{job.job.title}</h1>
+        <div className="flex flex-wrap gap-2">
+          {job.job.paused ? (
+            <Button size="sm" variant="outline" disabled={busy} onClick={() => act({ action: "resume", stage: undefined })}>
+              Resume
+            </Button>
+          ) : (
+            <Button size="sm" variant="outline" disabled={busy || job.job.status === "cancelled"} onClick={() => act({ action: "pause", stage: undefined })}>
+              Pause
+            </Button>
+          )}
+          <Button size="sm" variant="danger" disabled={busy || job.job.status === "cancelled"} onClick={() => act({ action: "cancel", stage: undefined })}>
+            Cancel
+          </Button>
+        </div>
+      </div>
+      <p className="mt-2 text-sm text-muted">
+        {money(estimated)} quality-first estimate · {money(charged)} charged
+        {job.job.mode === "mock" ? " · mock mode does not bill a provider" : ""}. Updated {when(job.job.updatedAt)}.
+      </p>
+
+      <div className="mt-6 flex gap-2 overflow-x-auto pb-2">
+        {STAGE_KEYS.map((key) => {
+          const item = job.stages[key];
+          const active = key === selected;
+          return (
+            <button
+              key={key}
+              onClick={() => setSelected(key)}
+              className={`min-w-36 rounded-2xl border px-3 py-2 text-left ${active ? "border-gold bg-gold/10" : "border-line bg-panel"}`}
+            >
+              <span className="block text-[11px] uppercase tracking-[0.14em] text-muted">{STAGE_LABEL[key]}</span>
+              <span className={`text-sm ${item.status === "awaiting_approval" ? "text-gold" : item.status === "failed" ? "text-clay" : "text-paper"}`}>
+                {STATUS_WORD[item.status] ?? item.status}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+
+      <div className="mt-4 grid gap-4 lg:grid-cols-[minmax(0,1fr)_280px]">
+        <section className="rounded-3xl border border-line bg-panel/80 p-4 sm:p-6">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="font-serif text-2xl">{STAGE_LABEL[selected]}</h2>
+              <p className="text-sm text-muted">
+                {AGENT_LABEL[STAGE_AGENT[selected]]}
+                {stage.detail ? ` · ${stage.detail}` : ""}
+              </p>
+            </div>
+            {versions.length > 1 && (
+              <label className="text-sm text-muted">
+                Version{" "}
+                <select
+                  className="ml-2 rounded-full border border-line bg-ink px-3 py-1"
+                  value={version?.version ?? ""}
+                  onChange={(event) => setViewVersion(Number(event.target.value))}
+                >
+                  {versions.map((item) => (
+                    <option key={item.id} value={item.version}>
+                      {item.version} · {item.source}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+          </div>
+          {stage.status === "invalidated" && (
+            <p className="mt-4 rounded-2xl border border-clay/40 bg-clay/10 px-3 py-2 text-sm">
+              Out of date{stage.invalidatedBy ? ` because ${STAGE_LABEL[stage.invalidatedBy]} changed` : ""}. It will be submitted again after that earlier stage is approved.
+            </p>
+          )}
+          {stage.status === "failed" && (
+            <div className="mt-4">
+              <p className="text-sm text-clay">{stage.error}</p>
+              <Button className="mt-3" size="sm" disabled={busy} onClick={() => act({ action: "retry" })}>
+                Retry this stage
+              </Button>
+            </div>
+          )}
+          {stage.status === "awaiting_approval" && <p className="mt-3 text-sm text-gold">{waitingFor(stage.waitingSince)}</p>}
+          <div className="mt-5">
+            {version ? (
+              <Preview id={id} selected={selected} version={version} topicId={topicId} setTopicId={setTopicId} setFavouriteId={setFavouriteId} />
+            ) : (
+              <p className="text-muted">Nothing here yet. Earlier gates still have to be approved.</p>
+            )}
+          </div>
+          {versions.length > 1 && version && <Compare id={id} selected={selected} current={version} previous={versions.filter((item) => item.version < version.version).at(-1) ?? null} />}
+
+          {stage.status === "awaiting_approval" && (
+            <div className="mt-6 border-t border-line pt-4">
+              {selected === "qa" && qaFailed && (
+                <label className="mb-3 block text-sm">
+                  Override reason, if you are approving a failed check
+                  <textarea value={overrideReason} onChange={(event) => setOverrideReason(event.target.value)} rows={3} className="mt-2 w-full rounded-2xl border border-line bg-ink px-3 py-2" />
+                </label>
+              )}
+              {selected === "package" && (
+                <label className="mb-3 flex items-start gap-2 text-sm">
+                  <input type="checkbox" checked={ack} onChange={(event) => setAck(event.target.checked)} className="mt-1" />
+                  <span>I will publish this myself on YouTube. This studio will not upload it. I will not use footage I do not have a licence for.</span>
+                </label>
+              )}
+              {error && <p className="mb-3 text-sm text-clay">{error}</p>}
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  disabled={busy || (selected === "package" && !ack)}
+                  onClick={() =>
+                    act({
+                      action: "approve",
+                      chosenTopicId: selected === "topic" ? chosenTopic : undefined,
+                      favouriteConceptId: selected === "thumbnail_concepts" ? favouriteId || undefined : undefined,
+                      packageAck: ack,
+                      overrideFailures: qaFailed,
+                      overrideReason,
+                    })
+                  }
+                >
+                  Approve
+                </Button>
+                <Button variant="outline" disabled={busy} onClick={() => setPanel(panel === "revise" ? null : "revise")}>
+                  Request revision
+                </Button>
+                <Button variant="outline" disabled={busy} onClick={() => act({ action: "regenerate" })}>
+                  Regenerate
+                </Button>
+                <Button variant="danger" disabled={busy || ancestors(selected).length === 0} onClick={() => setPanel(panel === "reject" ? null : "reject")}>
+                  Send back
+                </Button>
+                <Button variant="ghost" disabled={busy} onClick={() => act({ action: stage.held ? "resume" : "pause" })}>
+                  {stage.held ? "Resume stage" : "Pause stage"}
+                </Button>
+                <Button variant="ghost" disabled={busy} onClick={() => act({ action: "restart" })}>
+                  Restart stage
+                </Button>
+              </div>
+              {panel === "revise" && (
+                <div className="mt-3">
+                  <label className="text-sm text-muted" htmlFor="feedback">
+                    What should change?
+                  </label>
+                  <textarea id="feedback" value={feedback} onChange={(event) => setFeedback(event.target.value)} rows={4} className="mt-2 w-full rounded-2xl border border-line bg-ink px-3 py-2" />
+                  <Button className="mt-2" size="sm" disabled={busy || feedback.trim().length < 8} onClick={() => act({ action: "request_revision", feedback })}>
+                    Send the note
+                  </Button>
+                </div>
+              )}
+              {panel === "reject" && (
+                <div className="mt-3 flex flex-wrap items-center gap-2">
+                  <label className="text-sm text-muted" htmlFor="back">
+                    Return to
+                  </label>
+                  <select id="back" value={rejectTo} onChange={(event) => setRejectTo(event.target.value as StageKey)} className="rounded-full border border-line bg-ink px-3 py-2">
+                    <option value="">Choose a stage</option>
+                    {ancestors(selected).map((key) => (
+                      <option key={key} value={key}>
+                        {STAGE_LABEL[key]}
+                      </option>
+                    ))}
+                  </select>
+                  <Button size="sm" variant="danger" disabled={busy || !rejectTo} onClick={() => act({ action: "reject", toStage: rejectTo, feedback })}>
+                    Send back
+                  </Button>
+                </div>
+              )}
+            </div>
+          )}
+          {error && stage.status !== "awaiting_approval" && <p className="mt-3 text-sm text-clay">{error}</p>}
+        </section>
+
+        <aside className="space-y-4">
+          <AgentCosts job={job} />
+          <section className="rounded-3xl border border-line bg-panel p-4">
+            <h2 className="text-xs uppercase tracking-[0.16em] text-muted">Approval history</h2>
+            <ol className="mt-3 max-h-80 space-y-3 overflow-auto text-sm">
+              {job.history.length === 0 && <li className="text-muted">No decisions yet.</li>}
+              {[...job.history].reverse().map((item) => (
+                <li key={item.id}>
+                  <p className="text-paper">
+                    {item.actor} · {item.action.replaceAll("_", " ")}
+                    {item.stage ? ` · ${STAGE_LABEL[item.stage]}` : ""}
+                    {item.toStage ? ` → ${STAGE_LABEL[item.toStage]}` : ""}
+                  </p>
+                  <p className="text-xs text-muted">{when(item.at)}</p>
+                  {item.feedback && <p className="text-muted">{item.feedback}</p>}
+                </li>
+              ))}
+            </ol>
+          </section>
+        </aside>
+      </div>
+    </main>
+  );
+}
+
+function AgentCosts({ job }: { job: JobState }) {
+  const agents: AgentId[] = ["scriptwriter", "voice", "editor", "thumbnail"];
+  return (
+    <section className="rounded-3xl border border-line bg-panel p-4">
+      <h2 className="text-xs uppercase tracking-[0.16em] text-muted">Cost by desk</h2>
+      <ul className="mt-3 space-y-2 text-sm">
+        {agents.map((agent) => {
+          const rows = job.costs.filter((cost) => cost.agent === agent);
+          const estimate = rows.reduce((sum, cost) => sum + cost.estimatedUsd, 0);
+          const active = STAGE_KEYS.find((key) => STAGE_AGENT[key] === agent && job.stages[key].status === "running");
+          return (
+            <li key={agent} className="flex items-center justify-between gap-2">
+              <span>
+                {AGENT_LABEL[agent]}
+                {active ? <span className="block text-xs text-gold">Working now</span> : null}
+              </span>
+              <span>{money(estimate)}</span>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
+function Preview({
+  id,
+  selected,
+  version,
+  topicId,
+  setTopicId,
+  setFavouriteId,
+}: {
+  id: string;
+  selected: StageKey;
+  version: DeliverableVersion;
+  topicId: string;
+  setTopicId: (value: string) => void;
+  setFavouriteId: (value: string) => void;
+}) {
+  const asset = (kind: string) => version.assets.find((item) => item.kind === kind);
+  if (selected === "research") {
+    const content = version.content as ResearchContent;
+    return (
+      <div className="space-y-4 text-sm leading-6">
+        <p className="text-gold">{content.modeNote}</p>
+        {content.channelLessons?.length > 0 && (
+          <div>
+            <h3 className="font-serif text-xl">What the last films taught the desk</h3>
+            <ul className="mt-2 list-disc pl-5">
+              {content.channelLessons.map((lesson) => (
+                <li key={lesson}>{lesson}</li>
+              ))}
+            </ul>
+          </div>
+        )}
+        <p>{content.summary}</p>
+        <p>
+          Viral read, {content.viralAssessment.score}/100. {content.viralAssessment.verdict}
+        </p>
+        <ul className="list-disc space-y-1 pl-5 text-muted">
+          {content.viralAssessment.matchesHits.map((item) => (
+            <li key={item}>{item}</li>
+          ))}
+        </ul>
+        <h3 className="font-serif text-xl text-paper">Check before you publish</h3>
+        <ul className="list-disc space-y-1 pl-5">
+          {content.verifyBeforePublish.map((item) => (
+            <li key={item}>{item}</li>
+          ))}
+        </ul>
+      </div>
+    );
+  }
+  if (selected === "topic") {
+    const content = version.content as TopicContent;
+    return (
+      <div className="grid gap-3">
+        <p className="text-sm text-muted">{content.note}</p>
+        {content.topics.map((topic) => (
+          <label key={topic.id} className={`rounded-2xl border p-4 ${topicId === topic.id ? "border-gold" : "border-line"}`}>
+            <span className="flex items-start gap-3">
+              <input type="radio" name="topic" checked={(topicId || content.recommendedId) === topic.id} onChange={() => setTopicId(topic.id)} />
+              <span>
+                <span className="block font-serif text-xl">{topic.title}</span>
+                <span className="mt-1 block text-sm text-muted">
+                  {topic.shape} · {topic.viralScore}/100 {topic.recommended ? "· closest to the hits" : ""}
+                </span>
+                <span className="mt-2 block text-sm">{topic.why}</span>
+              </span>
+            </span>
+          </label>
+        ))}
+      </div>
+    );
+  }
+  if (selected === "script") {
+    const content = version.content as ScriptContent;
+    return (
+      <article className="space-y-4 text-sm leading-7">
+        <p className="text-muted">
+          {content.wordCount} spoken words · about {content.estimatedMinutes} minutes at {content.targetWpm} wpm. {content.quotePolicy}
+        </p>
+        <p className="text-muted">{content.handover}</p>
+        <h3 className="font-serif text-xl">Pictures for the editor</h3>
+        <ul className="list-disc pl-5">
+          {(content.visualNotes ?? []).map((note) => (
+            <li key={note}>{note}</li>
+          ))}
+        </ul>
+        <h3 className="font-serif text-xl">Cold open</h3>
+        {content.coldOpen.split("\n\n").map((paragraph) => (
+          <p key={paragraph.slice(0, 24)}>{paragraph}</p>
+        ))}
+        {content.chapters.map((chapter) => (
+          <section key={chapter.id}>
+            <h3 className="font-serif text-xl">{chapter.title}</h3>
+            {chapter.narration.split("\n\n").map((paragraph) => (
+              <p key={paragraph.slice(0, 32)} className="mt-2">
+                {paragraph}
+              </p>
+            ))}
+          </section>
+        ))}
+      </article>
+    );
+  }
+  if (selected === "audio") {
+    const content = version.content as AudioContent;
+    const file = asset("audio");
+    return (
+      <div className="space-y-3 text-sm">
+        <p>
+          {content.voiceLabel}. Spoken pace {content.spokenWpm} wpm. Programme {Math.round(content.programmeSeconds / 60)} minutes.
+        </p>
+        <p className="text-muted">{content.inspiration}</p>
+        {content.pronunciations?.length > 0 && (
+          <ul className="text-muted">
+            {content.pronunciations.map((item) => (
+              <li key={item.written}>
+                {item.written} is spoken “{item.spoken}”.
+              </li>
+            ))}
+          </ul>
+        )}
+        <p className="text-muted">{content.voiceNote}</p>
+        {file && <audio controls src={`/api/jobs/${id}/assets/${file.path}`} preload="metadata" />}
+        {file && (
+          <a className="text-gold" href={`/api/jobs/${id}/assets/${file.path}?download=1`}>
+            Download the narration
+          </a>
+        )}
+      </div>
+    );
+  }
+  if (selected === "storyboard") {
+    const content = version.content as StoryboardContent;
+    return (
+      <div className="text-sm">
+        <p>{content.summary}</p>
+        <p className="mt-2 text-clay">{content.footageNote}</p>
+        <p className="mt-2">{content.soundtrack}</p>
+        <p className="mt-2 text-muted">{content.handover}</p>
+        <div className="mt-4 overflow-x-auto">
+          <table className="w-full text-left">
+            <thead className="text-xs uppercase tracking-wider text-muted">
+              <tr>
+                <th className="py-2">#</th>
+                <th>Picture</th>
+                <th>Rights</th>
+              </tr>
+            </thead>
+            <tbody>
+              {content.shots.map((shot) => (
+                <tr key={shot.number} className="border-t border-line align-top">
+                  <td className="py-2 pr-3">{shot.number}</td>
+                  <td className="py-2 pr-3">{shot.picture}</td>
+                  <td className={`py-2 ${shot.rights === "needs_licensed_footage" ? "text-clay" : "text-olive"}`}>{shot.rightsNote}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    );
+  }
+  if (selected === "thumbnail_concepts" || selected === "thumbnail") {
+    const content = version.content as ThumbnailContent;
+    return (
+      <div>
+        <p className="text-sm text-muted">{content.direction}</p>
+        <p className="mt-1 text-sm text-muted">{content.nicheNote}</p>
+        <p className="mt-1 text-sm text-muted">{content.likenessNote}</p>
+        <div className="mt-4 grid gap-3 sm:grid-cols-2">
+          {content.variants.map((variant) => (
+            <figure key={variant.id} className="overflow-hidden rounded-2xl border border-line">
+              {variant.file && <img src={`/api/jobs/${id}/assets/${variant.file}`} alt={variant.overlayWords.join(" ")} />}
+              <figcaption className="px-3 py-2 text-sm">
+                {variant.label}: {variant.overlayWords.join(" ")}
+                {selected === "thumbnail_concepts" && (
+                  <button className="ml-2 text-gold" type="button" onClick={() => setFavouriteId(variant.id)}>
+                    Favour this
+                  </button>
+                )}
+              </figcaption>
+            </figure>
+          ))}
+        </div>
+      </div>
+    );
+  }
+  if (selected === "metadata") {
+    const content = version.content as MetadataContent;
+    return (
+      <div className="space-y-4 text-sm leading-6">
+        <ul>
+          {content.titles.map((title) => (
+            <li key={title.text} className="border-b border-line py-2">
+              <span className="font-serif text-lg text-paper">{title.text}</span>
+              {title.recommended ? <span className="ml-2 text-gold">Recommended</span> : null}
+              <span className="block text-muted">{title.note}</span>
+            </li>
+          ))}
+        </ul>
+        <pre className="whitespace-pre-wrap rounded-2xl bg-ink p-4 text-paper">{content.description}</pre>
+        <p>Tags: {content.tags.join(", ")}</p>
+        <p>Hashtags: {content.hashtags.join(" ")}</p>
+        <h3 className="font-serif text-xl">Publishing, by you</h3>
+        <p>{content.publishing.when}</p>
+        <ul className="list-disc pl-5 text-muted">
+          {content.publishing.doNot.map((item) => (
+            <li key={item}>{item}</li>
+          ))}
+        </ul>
+        <h3 className="font-serif text-xl">Rights</h3>
+        <p>{content.licensing.verdict}</p>
+        <p className="text-muted">{content.licensing.footage}</p>
+      </div>
+    );
+  }
+  if (selected === "video") {
+    const content = version.content as VideoContent;
+    const file = asset("video");
+    return (
+      <div className="space-y-3 text-sm">
+        <p>{content.previewNote}</p>
+        {file && <video controls src={`/api/jobs/${id}/assets/${file.path}`} preload="metadata" />}
+        {file && (
+          <a className="text-gold" href={`/api/jobs/${id}/assets/${file.path}?download=1`}>
+            Download the programme
+          </a>
+        )}
+      </div>
+    );
+  }
+  if (selected === "qa") {
+    const content = version.content as QaContent;
+    return (
+      <div className="text-sm">
+        <p className={content.passed ? "text-olive" : "text-clay"}>{content.recommendation}</p>
+        <ul className="mt-3 space-y-2">
+          {content.checks.map((check) => (
+            <li key={check.id} className="rounded-2xl border border-line px-3 py-2">
+              <span className={check.status === "fail" ? "text-clay" : check.status === "warn" ? "text-gold" : "text-olive"}>
+                {check.status} · {check.label}
+              </span>
+              <span className="mt-1 block text-muted">{check.detail}</span>
+            </li>
+          ))}
+        </ul>
+      </div>
+    );
+  }
+  const content = version.content as PackageContent;
+  const zip = version.assets[0];
+  return (
+    <div className="text-sm">
+      <p>The package is on disk. Approving it does not upload anything.</p>
+      <ol className="mt-3 list-decimal space-y-1 pl-5">
+        {content.publishSteps.map((step) => (
+          <li key={step}>{step}</li>
+        ))}
+      </ol>
+      {zip && (
+        <a className="mt-4 inline-block text-gold" href={`/api/jobs/${id}/assets/${zip.path}?download=1`}>
+          Download the full package
+        </a>
+      )}
+      <LessonForm id={id} />
+      <ul className="mt-4 space-y-1 text-muted">
+        {content.files.map((file) => (
+          <li key={file.archivePath}>
+            {file.archivePath} · {Math.ceil(file.bytes / 1024)} KB
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function LessonForm({ id }: { id: string }) {
+  const [note, setNote] = useState("");
+  const [views, setViews] = useState("");
+  const [saved, setSaved] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  async function save() {
+    setError(null);
+    const response = await fetch(`/api/jobs/${id}/lessons`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ note, views: views ? Number(views) : undefined }),
+    });
+    const body = await response.json();
+    if (!response.ok) {
+      setError(body.error ?? "The note was not saved.");
+      return;
+    }
+    setSaved("Saved. The next research pack will carry this.");
+    setNote("");
+  }
+
+  return (
+    <form
+      className="mt-6 border-t border-line pt-4"
+      onSubmit={(event) => {
+        event.preventDefault();
+        void save();
+      }}
+    >
+      <h3 className="font-serif text-xl">After you publish</h3>
+      <p className="mt-1 text-muted">Views, retention, or a sentence on what worked. The next film’s research will read it. This is not a YouTube connection.</p>
+      <label className="mt-3 block text-sm" htmlFor="views">
+        Views, if you have them
+      </label>
+      <input id="views" inputMode="numeric" value={views} onChange={(event) => setViews(event.target.value)} className="mt-1 w-40 rounded-full border border-line bg-ink px-3 py-2" />
+      <label className="mt-3 block text-sm" htmlFor="lesson">
+        What should the next film learn?
+      </label>
+      <textarea id="lesson" value={note} onChange={(event) => setNote(event.target.value)} rows={3} className="mt-1 w-full rounded-2xl border border-line bg-ink px-3 py-2" />
+      {error && <p className="mt-2 text-clay">{error}</p>}
+      {saved && <p className="mt-2 text-olive">{saved}</p>}
+      <Button className="mt-3" size="sm" type="submit" disabled={note.trim().length < 8}>
+        Save for the next job
+      </Button>
+    </form>
+  );
+}
+
+function Compare({
+  id,
+  selected,
+  current,
+  previous,
+}: {
+  id: string;
+  selected: StageKey;
+  current: DeliverableVersion;
+  previous: DeliverableVersion | null;
+}) {
+  if (!previous) return null;
+  if (selected === "script") {
+    const a = previous.content as ScriptContent;
+    const b = current.content as ScriptContent;
+    return (
+      <div className="mt-6 grid gap-3 border-t border-line pt-4 md:grid-cols-2">
+        <pre className="max-h-80 overflow-auto whitespace-pre-wrap text-xs text-muted">Version {previous.version} · {a.wordCount} words{"\n"}{a.spokenText.slice(0, 1600)}</pre>
+        <pre className="max-h-80 overflow-auto whitespace-pre-wrap text-xs">Version {current.version} · {b.wordCount} words{"\n"}{b.spokenText.slice(0, 1600)}</pre>
+      </div>
+    );
+  }
+  if (selected === "thumbnail" || selected === "thumbnail_concepts") {
+    const older = (previous.content as ThumbnailContent).variants[0];
+    return older?.file ? (
+      <p className="mt-4 text-sm text-muted">
+        Previous variant: <img className="mt-2 max-w-xs rounded-xl" alt="" src={`/api/jobs/${id}/assets/${older.file}`} />
+      </p>
+    ) : null;
+  }
+  return <p className="mt-4 text-sm text-muted">Comparing with version {previous.version}.</p>;
+}
