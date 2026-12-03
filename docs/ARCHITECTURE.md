@@ -32,32 +32,45 @@ Metadata waits until the picture and the thumbnails are approved, so the titles 
 
 | Stage | Desk | What it makes |
 | --- | --- | --- |
-| Research | Scriptwriter | Briefing, viral read, three topic shapes, sources |
+| Research | Scriptwriter | Briefing, viral read, three topic shapes, sources, with citations from the search |
 | Topic | Scriptwriter | No model call. You pick the story |
-| Script | Scriptwriter | 12–15 minute narration, cold open, sources |
-| Audio | Voice-over | Full narration, aimed at 165–180 words a minute |
-| Storyboard | Video editor | Shot list. Archive shots are marked uncleared |
-| Thumbnail concepts | Thumbnail designer | Four posters, one figure, two or three words |
+| Script | Scriptwriter | 12–15 minute narration, then a separate fact-check model before you see it |
+| Audio | Voice-over | Full narration, aimed at 165–180 words a minute, names from a pronunciation dictionary |
+| Storyboard | Video editor | Shot list from the editor's brief. Archive shots are marked uncleared |
+| Thumbnail concepts | Thumbnail designer | Four posters, one figure, two or three words, written by the thumbnail desk |
 | Metadata | Scriptwriter | Titles, description, tags, chapters, publishing notes, licensing report |
-| Video | Video editor | Illustrated opening plus the edit decision list and captions |
+| Video | Video editor | Illustrated opening, optional Grok Imagine b-roll, the edit decision list and captions |
 | Thumbnail | Thumbnail designer | Final posters |
-| QA | Quality desk | House checks from the channel audit. Local, not a model |
+| QA | Quality desk | House checks from the channel audit. Local, not a model. The critic already ran on the script |
 | Final package | Studio desk | A zip. You download it. You upload it yourself, if you upload it |
 
 ## What each desk is allowed to use
 
 All of these sit behind adapters in `src/studio/providers.ts` and `src/studio/media.ts`. Mock implementations are the default. Live calls happen only when the job was opened in live mode and the key is present.
 
-| Desk | Quality-first tool | What the mock does | Live environment variables |
-| --- | --- | --- | --- |
-| Scriptwriter | Claude Opus 5.5 (`claude-opus-5-5`) | A researched Salah film, or a clearly labelled draft from your brief | `ANTHROPIC_API_KEY`, or `LLM_BASE_URL` for any OpenAI-compatible server, including a local one |
-| Research search | Tavily, optional | The studio library. The briefing says it did not search the web | `TAVILY_API_KEY` |
-| Voice-over | ElevenLabs quality model at $0.08 / 1,000 characters. Stock voice id `onwK4e9ZLuTAKqWW03F9` (Daniel) unless you set another stock voice. The reference is Jon Champion and Jim Beglin: pace and warmth, not a clone | `espeak-ng` voice `en-gb-x-rp`, pitch lowered, with a pronunciation guide for names. Not a clone | `ELEVENLABS_API_KEY`, `ELEVENLABS_VOICE_ID`, `ELEVENLABS_MODEL` |
-| Thumbnails | A premium stills model, budgeted at $0.08 an image (Flux Pro via fal, or `gpt-image-1`) | An original poster painter. One geometric figure, not a photograph and not a likeness | `FAL_KEY` or `OPENAI_API_KEY` |
-| Picture cut | ffmpeg on the same machine | The same ffmpeg. There is no honest video API for licensed football pictures | none |
-| QA | Local rules | The same rules | none |
+Each desk has its own brief in `src/studio/skills/`. The brief is read from disk when that desk runs. It is not one shared sentence.
 
-The voice prompt, in live mode, is a stock documentary voice. The adapter does not accept a cloned voice of a real commentator. The image prompt tells the model to draw an original figure and not a real player. Club crests and league marks are not drawn.
+| Desk | Quality-first tool | Why this one | What the mock does | Live environment variables |
+| --- | --- | --- | --- | --- |
+| Research | Claude Fable 5.2, plus Exa | Fable 5.2 is the highest supported research model on the December 2026 search boards and leads the AA-Omniscience index, which penalises a confident wrong answer. Exa returns the pages, so the pack can cite them | The studio library. The briefing says it did not search the web | `ANTHROPIC_API_KEY`, `STUDIO_RESEARCH_MODEL`, `EXA_API_KEY` (Tavily if Exa is unset) |
+| Script | Claude Fable 5.2 | Same model, its own brief: cold open in the first 30 seconds, pattern interrupts, 165–180 wpm, no invented quotes | The Salah film, or a labelled draft from your brief | `STUDIO_SCRIPT_MODEL` |
+| Fact-check | Gemini 4 Neon | A different lab from the writer. Neon leads the December 2026 search and deep-research boards, so it is the critic, not a second draft of the same voice | A labelled pass. No network call | `GEMINI_API_KEY`, `STUDIO_FACTCHECK_MODEL` |
+| Voice-over | ElevenLabs `eleven_v4`, stock voice `onwK4e9ZLuTAKqWW03F9` | v4 is the current quality model and it honours alias and phoneme pronunciation dictionaries. Multilingual v2 skips phoneme rules, which is how names get mangled. The reference is pace and warmth, not a clone | `espeak-ng` voice `en-gb-x-rp`, pitch lowered, with the same name list | `ELEVENLABS_API_KEY`, `ELEVENLABS_VOICE_ID`, `ELEVENLABS_MODEL` |
+| Storyboard | Claude Fable 5.2 | The shot list is a writing job with a rights grammar. The brief forbids crests and likenesses | The house shot list from the approved script | `STUDIO_STORYBOARD_MODEL` |
+| Thumbnails | Concepts: Claude Fable 5.2. Pictures: GPT Image 2.6 Sunburst | Sunburst leads the Artificial Analysis text-to-image board (November 2026) and is in the top tier for rendering the two or three words. Ideogram 4.6 is the fallback when the poster is mostly type | An original poster painter. One geometric figure | `STUDIO_THUMBNAIL_MODEL`, `STUDIO_IMAGE_MODEL`, `OPENAI_API_KEY` or `FAL_KEY` |
+| Metadata | Claude Fable 5.2 | Titles, description, tags and chapters, under the same naming rules. The licensing block is forced back to "footage not cleared" after the model replies | The house pack from the approved script | `STUDIO_METADATA_MODEL` |
+| Picture cut | ffmpeg, plus Grok Imagine Video 1.5 for up to two 6-second clips | The video API is real: submit, poll, download. Clips max out at 15 seconds. It is not a match-footage engine. See the limits below | The same ffmpeg, cards only. Grok is not called | `XAI_API_KEY`, `XAI_VIDEO_MODEL` |
+| QA | Local rules | The critic already ran. These checks are the channel audit, and they do not spend a token | The same rules | none |
+
+`LLM_BASE_URL` sends every text desk to that server. Use it for a local model. It is the lower-cost path, not the quality path.
+
+The voice adapter does not accept a cloned voice of a real commentator. Image prompts and Grok prompts tell the model to draw an original figure. Club crests and league marks are not drawn. Grok's own audio is stripped. The narration is the only voice.
+
+## What Grok Imagine can and cannot do
+
+The API is real as of December 2026. `POST https://api.x.ai/v1/videos/generations` with `grok-imagine-video-1.5` returns a request id. `GET /v1/videos/{request_id}` polls until `done` or `failed`. The file is a temporary URL, so the studio downloads it at once. Text-to-video makes a first frame and then moves it. Duration is 1 to 15 seconds. 1080p at 16:9 is the setting this desk uses. Two clips, six seconds each.
+
+It cannot make the film. A 13-minute narration is not one generation. It cannot clear Premier League, Serie A or Champions League pictures, and it must not be asked for a real player's face or a crest. A finished clip is an illustration that moves. The edit decision list says so. If the key is missing, or the job is mock, or the media mode is the fast test, the cut is title cards and the job says the model was not called. A failed generation fails the video stage so Retry spends another call only because you asked.
 
 ## How the desks talk
 
@@ -69,7 +82,7 @@ SQLite, in `data/studio.db`, holds one JSON checkpoint per job: versions, decisi
 
 ## QA and automatic revision
 
-Before a script is shown to you, the house checks run. If the narration is outside 12–15 minutes or has no cold open, the scriptwriter is asked to revise, up to twice. That is an automatic revision. It is written into the history as Studio QA, it spends a mock or live call, and it still stops at the human gate.
+Before a script is shown to you, the house checks run, and so does the fact-check model. If the narration is outside 12–15 minutes, has no cold open, or the critic marks a claim as a fail, the scriptwriter is asked to revise, up to twice. That is an automatic revision. It is written into the history as Studio QA, it spends a mock or live call, and it still stops at the human gate. The critic's findings are on the script, so you can read them before you approve.
 
 The checks that come from the channel audit:
 

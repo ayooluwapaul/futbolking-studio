@@ -59,7 +59,8 @@ describe("channel standards", () => {
   it("spellchecks a broken club name and prices the quality stack", () => {
     expect(misspellings("Livverpool beat Chelsee", ["Liverpool"])).toContain("Chelsee");
     expect(llmUsd("claude-opus-5-5", 1_000_000, 0)).toBe(4);
+    expect(llmUsd("claude-fable-5-2", 1_000_000, 0)).toBe(8);
     expect(ttsUsd(10_000)).toBeCloseTo(0.8);
-    expect(imageUsd(8)).toBeCloseTo(0.64);
+    expect(imageUsd(8)).toBeCloseTo(1.6);
   });
 });

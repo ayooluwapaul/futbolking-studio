@@ -13,19 +13,39 @@ import {
   thumbnailDirection,
   topicById,
 } from "./content";
-import { assembleVideo, ensureDir, estimateChars, measuredWpm, speakWithEspeak, wavDuration, writeOriginalBed, writeToneWav } from "./media";
+import {
+  factcheckPrompt,
+  illustrativePrompt,
+  metadataPrompt,
+  mockFactCheck,
+  normaliseFactCheck,
+  normaliseMetadata,
+  normaliseStoryboard,
+  normaliseThumbnails,
+  researchPrompt,
+  scriptPrompt,
+  selectBroll,
+  storyboardPrompt,
+  thumbnailPrompt,
+} from "./desks";
+import { loadSkill } from "./skills";
+import { voiceModel } from "./models";
+import { assembleVideo, ensureDir, estimateChars, measuredWpm, speakWithEspeak, stitchProgramme, wavDuration, writeOriginalBed, writeToneWav } from "./media";
 import { ancestors, dependents } from "./pipeline";
 import { renderCard, renderPoster } from "./poster";
 import {
   assertLiveCredentials,
   completeText,
   extractJson,
+  generateIllustrativeClip,
+  generateImage,
   localUsage,
   mockImageUsage,
   mockLlmUsage,
   mockVoiceUsage,
   providerPresence,
   searchWeb,
+  videoUsage,
   withRetry,
   type ProviderConfig,
   type Usage,
@@ -179,7 +199,7 @@ export function openStudio(options: StudioOptions) {
       defaultMode: process.env.STUDIO_MODE === "live" ? "live" : "mock",
       media: mediaDefault,
       ...providerPresence(),
-      priceAsOf: "2026-12-02",
+      priceAsOf: "2026-12-03",
     }),
     createJob(input: { brief?: string; title?: string; demo?: boolean; mode?: "mock" | "live" }) {
       const demo = Boolean(input.demo);
@@ -595,12 +615,12 @@ async function runStage(state: JobState, key: StageKey, base: ProviderConfig, da
   if (key === "topic") return [produceTopic(state)];
   if (key === "script") return produceScript(state, config, source, feedback);
   if (key === "audio") return produceAudio(state, config, dataDir, source, feedback);
-  if (key === "storyboard") return [produceStoryboard(state, source, feedback)];
+  if (key === "storyboard") return [await produceStoryboard(state, config, source, feedback)];
   if (key === "thumbnail_concepts" || key === "thumbnail") {
     return produceThumbs(state, config, dataDir, key, source, feedback);
   }
-  if (key === "metadata") return [produceMetadata(state, config, source, feedback)];
-  if (key === "video") return [await produceVideo(state, dataDir, source, feedback)];
+  if (key === "metadata") return [await produceMetadata(state, config, source, feedback)];
+  if (key === "video") return [await produceVideo(state, config, dataDir, source, feedback)];
   if (key === "qa") return [produceQa(state)];
   if (key === "package") return [await producePackage(state, dataDir)];
   throw new Error(`Unknown stage ${key}`);
@@ -608,23 +628,21 @@ async function runStage(state: JobState, key: StageKey, base: ProviderConfig, da
 
 async function produceResearch(state: JobState, config: ProviderConfig, source: VersionSource, feedback: string | null, lessons: string[]): Promise<ProducedPiece> {
   const call = await withRetry(config, "Research", async () => {
-    if (config.mode === "mock") return { content: researchFor(state, feedback, lessons), usage: mockLlmUsage(source === "initial" ? "research" : "script-revision") };
+    if (config.mode === "mock") {
+      return { content: researchFor(state, feedback, lessons), usage: mockLlmUsage("research"), search: null as Usage | null };
+    }
     const web = await searchWeb(config, state.job.brief);
-    const result = await completeText(
-      config,
-      HOUSE_SYSTEM,
-      `Build a research pack as JSON with summary, topics (id, title, logline, shape story|tactical|opinion, mustName, viralScore, why, thumbnailWords, recommended), sources, verifyBeforePublish. Brief: ${state.job.brief}\n\nSearch notes:\n${web || "No web search configured. Mark facts unverified."}\n\nFeedback: ${feedback ?? "none"}`,
-      "research",
-    );
-    return { content: normaliseResearch(result.text, state), usage: result.usage };
+    const result = await completeText(config, loadSkill("research"), researchPrompt(state.job.brief, web.notes, feedback), "research");
+    return { content: normaliseResearch(result.text, state), usage: result.usage, search: web.usage };
   });
+  const costs = [call.value.usage, call.value.search].filter((item): item is Usage => item != null);
   return {
     source,
     feedback,
     content: call.value.content,
     assets: [],
     notes: [],
-    costs: [call.value.usage],
+    costs,
     events: call.attempts > 1 ? [`Research recovered after ${call.attempts} attempts.`] : ["Research pack drafted."],
   };
 }
@@ -662,7 +680,10 @@ async function produceScript(state: JobState, config: ProviderConfig, source: Ve
   let script = await draftScript(state, config, topic, source, feedback);
   pieces.push(script);
   let guards = 0;
-  while (hardFails(script.notes).some((check) => check.id === "runtime" || check.id === "cold-open") && guards < 2) {
+  while (
+    hardFails(script.notes).some((check) => check.id === "runtime" || check.id === "cold-open" || check.id.startsWith("critic-")) &&
+    guards < 2
+  ) {
     guards += 1;
     const reason = hardFails(script.notes).map((check) => check.detail).join(" ");
     script = await draftScript(state, config, topic, "auto_revision", reason);
@@ -683,20 +704,33 @@ async function draftScript(
       const content = state.job.demo || topic.id === "salah-wait" || topic.id === "salah-chelsea" || topic.id === "salah-tactics"
         ? buildScript(topic, feedback, source === "regenerate")
         : composeCustomScript(topic, state.job.brief);
-      return { content, usage: mockLlmUsage(source === "initial" ? "script" : "script-revision") };
+      content.factCheck = mockFactCheck();
+      return { content, usage: mockLlmUsage(source === "initial" ? "script" : "script-revision"), critic: mockLlmUsage("factcheck") };
     }
-    const result = await completeText(config, HOUSE_SYSTEM, scriptPrompt(topic, state.job.brief, feedback), "script");
-    return { content: normaliseScript(result.text, topic), usage: result.usage };
+    const result = await completeText(config, loadSkill("script"), scriptPrompt(topic, state.job.brief, feedback), "script");
+    const content = normaliseScript(result.text, topic);
+    const research = approved<ResearchContent>(state, "research");
+    const critic = await completeText(config, loadSkill("factcheck"), factcheckPrompt(content, research.summary), "factcheck");
+    content.factCheck = normaliseFactCheck(critic.text, critic.usage.model);
+    return { content, usage: result.usage, critic: critic.usage };
   });
-  const notes = assessScript(call.value.content);
+  const notes = [
+    ...assessScript(call.value.content),
+    ...call.value.content.factCheck!.findings.map((finding, index) => ({
+      id: `critic-${index + 1}`,
+      label: finding.claim,
+      status: finding.status,
+      detail: finding.detail,
+    })),
+  ];
   return {
     source,
     feedback,
     content: call.value.content,
     assets: [],
     notes,
-    costs: [call.value.usage],
-    events: [`Script draft, ${call.value.content.wordCount} spoken words.`],
+    costs: [call.value.usage, call.value.critic],
+    events: [`Script draft, ${call.value.content.wordCount} spoken words. Fact-check: ${call.value.content.factCheck?.verdict ?? "unchecked"}.`],
   };
 }
 
@@ -707,6 +741,7 @@ async function produceAudio(
   source: VersionSource,
   feedback: string | null,
 ): Promise<ProducedPiece[]> {
+  loadSkill("voice");
   const script = approved<ScriptContent>(state, "script");
   const spoken = stripForSpeech(script.spokenText);
   const voiced = pronounce(spoken);
@@ -723,8 +758,8 @@ async function produceAudio(
     writeToneWav(file, 1.2);
     fileSeconds = wavDuration(file);
   } else if (state.job.mode === "live" && process.env.ELEVENLABS_API_KEY) {
-    await elevenLabsToFile(config, voiced.spoken, file);
-    voiceLabel = "ElevenLabs stock British voice. Inspired by Jon Champion and Jim Beglin. Not a clone of either.";
+    await elevenLabsToFile(config, spoken, voiced, file);
+    voiceLabel = `ElevenLabs ${voiceModel()}, stock British voice, with a pronunciation dictionary for the names in this film. Inspired by Jon Champion and Jim Beglin. Not a clone of either.`;
     fileSeconds = wavDuration(file);
     spokenWpm = measuredWpm(countWords(spoken), fileSeconds);
   } else if (state.job.mode === "live") {
@@ -773,18 +808,25 @@ async function produceAudio(
   ];
 }
 
-function produceStoryboard(state: JobState, source: VersionSource, feedback: string | null): ProducedPiece {
+async function produceStoryboard(state: JobState, config: ProviderConfig, source: VersionSource, feedback: string | null): Promise<ProducedPiece> {
   const script = approved<ScriptContent>(state, "script");
-  const content = buildStoryboard(script);
-  if (feedback?.trim()) content.summary = `${content.summary} Owner note: ${feedback.trim()}`;
+  const call = await withRetry(config, "Storyboard", async () => {
+    if (config.mode === "mock") {
+      const content = buildStoryboard(script);
+      if (feedback?.trim()) content.summary = `${content.summary} Owner note: ${feedback.trim()}`;
+      return { content, usage: mockLlmUsage("storyboard") };
+    }
+    const result = await completeText(config, loadSkill("storyboard"), storyboardPrompt(script, feedback), "storyboard");
+    return { content: normaliseStoryboard(result.text, script), usage: result.usage };
+  });
   return {
     source,
     feedback,
-    content,
+    content: call.value.content,
     assets: [],
     notes: [],
-    costs: [localUsage("Storyboard assembled from the approved script. No footage was downloaded.")],
-    events: [`Storyboard has ${content.shots.length} shots. Archive shots are uncleared.`],
+    costs: [call.value.usage],
+    events: [`Storyboard has ${call.value.content.shots.length} shots. Archive shots are uncleared.`],
   };
 }
 
@@ -798,11 +840,22 @@ async function produceThumbs(
 ): Promise<ProducedPiece[]> {
   const topic = chosenTopic(state);
   const phase = key === "thumbnail_concepts" ? "concepts" : "finals";
-  const content = thumbnailDirection(topic, phase);
-  if (state.job.favouriteConceptId && phase === "finals") {
-    content.direction += ` The owner favoured ${state.job.favouriteConceptId}.`;
-  }
-  if (feedback?.trim()) content.direction += ` Revision: ${feedback.trim()}`;
+  const designed = await withRetry(config, "Thumbnails", async () => {
+    if (config.mode === "mock") {
+      const content = thumbnailDirection(topic, phase);
+      if (state.job.favouriteConceptId && phase === "finals") content.direction += ` The owner favoured ${state.job.favouriteConceptId}.`;
+      if (feedback?.trim()) content.direction += ` Revision: ${feedback.trim()}`;
+      return { content, usage: mockLlmUsage("thumbnail") };
+    }
+    const result = await completeText(
+      config,
+      loadSkill("thumbnail"),
+      thumbnailPrompt(topic, phase, feedback, state.job.favouriteConceptId),
+      "thumbnail",
+    );
+    return { content: normaliseThumbnails(result.text, topic, phase), usage: result.usage };
+  });
+  const content = designed.value.content;
   const version = (state.stages[key].currentVersion ?? 0) + 1;
   const assets: AssetRef[] = [];
   const dir = path.join(dataDir, "jobs", state.job.id, "thumbs");
@@ -812,10 +865,10 @@ async function produceThumbs(
     const relative = `thumbs/${phase}-v${version}-${index + 1}.png`;
     const file = path.join(dataDir, "jobs", state.job.id, relative);
     if (state.job.mode === "live" && (process.env.OPENAI_API_KEY || process.env.FAL_KEY)) {
-      const png = await liveImage(config, variant.prompt);
+      const png = await generateImage(config, variant.prompt);
       writeFileSync(file, png);
     } else if (state.job.mode === "live") {
-      throw new Error("Live thumbnails need OPENAI_API_KEY or FAL_KEY. Mock mode paints original posters without a key.");
+      throw new Error("Live thumbnails need OPENAI_API_KEY for GPT Image, or FAL_KEY. Mock mode paints original posters without a key.");
     } else {
       writeFileSync(file, renderPoster({ words: variant.overlayWords, kicker: topic.mustName[0] ?? "STORY", variant: index + (phase === "finals" ? 1 : 0) }));
     }
@@ -824,7 +877,7 @@ async function produceThumbs(
     assets.push({ path: relative, kind: "image", bytes, label: variant.label });
   }
   const usage = mockImageUsage(content.variants.length);
-  if (state.job.mode === "mock") usage.detail = "Original posters painted in the studio. The $0.08 figure is what a premium stills model would have cost. It was not charged.";
+  if (state.job.mode === "mock") usage.detail = "Original posters painted in the studio. The figure is what GPT Image 2.6 Sunburst would have cost. It was not charged.";
   return [
     {
       source,
@@ -832,35 +885,40 @@ async function produceThumbs(
       content,
       assets,
       notes: assessThumbnails(content),
-      costs: [usage],
+      costs: [designed.value.usage, usage],
       events: [`${content.variants.length} ${phase} ready. One subject, two or three words.`],
     },
   ];
 }
 
-function produceMetadata(state: JobState, config: ProviderConfig, source: VersionSource, feedback: string | null): ProducedPiece {
+async function produceMetadata(state: JobState, config: ProviderConfig, source: VersionSource, feedback: string | null): Promise<ProducedPiece> {
   const topic = chosenTopic(state);
   const script = approved<ScriptContent>(state, "script");
-  const content = buildMetadata(script, topic);
-  if (feedback?.trim()) {
-    content.titles = [{ text: feedback.trim().slice(0, 100), recommended: false, note: "Owner wording, still checked against the house rules." }, ...content.titles];
-  }
-  if (config.mode === "live") {
-    // The live call is best-effort colour on top of the structured pack. A failure here must not invent metadata.
-  }
-  const notes = assessMetadata(content, topic.mustName, topic.forbiddenSpellings);
+  const call = await withRetry(config, "Metadata", async () => {
+    if (config.mode === "mock") {
+      const content = buildMetadata(script, topic);
+      if (feedback?.trim()) {
+        content.titles = [{ text: feedback.trim().slice(0, 100), recommended: false, note: "Owner wording, still checked against the house rules." }, ...content.titles];
+      }
+      return { content, usage: mockLlmUsage("metadata") };
+    }
+    const result = await completeText(config, loadSkill("metadata"), metadataPrompt(script, topic, feedback), "metadata");
+    return { content: normaliseMetadata(result.text, script, topic), usage: result.usage };
+  });
+  const notes = assessMetadata(call.value.content, topic.mustName, topic.forbiddenSpellings);
   return {
     source,
     feedback,
-    content,
+    content: call.value.content,
     assets: [],
     notes,
-    costs: [config.mode === "mock" ? mockLlmUsage("metadata") : localUsage("Metadata composed from the approved script.")],
+    costs: [call.value.usage],
     events: ["Titles, description, chapters and the licensing report are ready."],
   };
 }
 
-async function produceVideo(state: JobState, dataDir: string, source: VersionSource, feedback: string | null): Promise<ProducedPiece> {
+async function produceVideo(state: JobState, config: ProviderConfig, dataDir: string, source: VersionSource, feedback: string | null): Promise<ProducedPiece> {
+  loadSkill("editor");
   const script = approved<ScriptContent>(state, "script");
   const audio = approved<AudioContent>(state, "audio");
   const board = approved<StoryboardContent>(state, "storyboard");
@@ -893,18 +951,46 @@ async function produceVideo(state: JobState, dataDir: string, source: VersionSou
     bed = path.join(root, `video/bed-v${version}.wav`);
     await writeOriginalBed(bed, pictureSeconds);
   }
-  await assembleVideo({
-    frames: frames.map((png) => ({ png, seconds: state.job.media === "fast" ? 0.4 : each })),
-    audio: path.join(root, audioAsset.path),
-    output: path.join(root, relativeVideo),
-    maxSeconds: pictureSeconds,
-    bed,
-  });
+  const clips: { file: string; seconds: number; model: string }[] = [];
+  const clipCosts: Usage[] = [];
+  let grokNote = "Grok Imagine was not called. Mock mode and the fast test cut use title cards only.";
+  if (state.job.mode === "live" && state.job.media === "full" && process.env.XAI_API_KEY) {
+    const shots = selectBroll(board);
+    for (let index = 0; index < shots.length; index += 1) {
+      const relativeClip = `video/broll-v${version}-${index + 1}.mp4`;
+      const usage = await generateIllustrativeClip(config, illustrativePrompt(shots[index]!.picture), path.join(root, relativeClip));
+      clips.push({ file: path.join(root, relativeClip), seconds: 6, model: usage.model });
+      clipCosts.push(usage);
+    }
+    grokNote = `Grok Imagine made ${clips.length} illustrative clip${clips.length === 1 ? "" : "s"} of 6 seconds at 1080p. They are drawings that move, not match footage, and they contain no player likeness and no crest. Their own audio was discarded.`;
+  } else if (state.job.mode === "live" && state.job.media === "full") {
+    grokNote = "XAI_API_KEY is not set, so the editor cut title cards instead of Grok Imagine clips. The narration is unchanged.";
+  }
+  const frameItems = frames.map((png) => ({ png, seconds: state.job.media === "fast" ? 0.4 : each }));
+  if (clips.length) {
+    await stitchProgramme({
+      frames: frameItems,
+      clips,
+      audio: path.join(root, audioAsset.path),
+      output: path.join(root, relativeVideo),
+      maxSeconds: pictureSeconds,
+      bed,
+    });
+  } else {
+    await assembleVideo({
+      frames: frameItems,
+      audio: path.join(root, audioAsset.path),
+      output: path.join(root, relativeVideo),
+      maxSeconds: pictureSeconds,
+      bed,
+    });
+  }
   const content: VideoContent = {
     previewNote:
       state.job.media === "fast"
-        ? "Short test picture at 1080p. The studio build renders a 90-second illustrated opening with an original tone under the voice. The WAV is the full narration."
-        : "A 1080p illustrated opening of about 90 seconds, with an original tone under the voice. The WAV is the full narration. Match footage is not in this file. A commercial soundtrack is not included.",
+        ? "Short test picture at 1080p. The studio build renders a 90-second illustrated opening with an original tone under the voice. The WAV is the full narration. Grok Imagine is not called on a fast test."
+        : `A 1080p illustrated opening of about 90 seconds, with an original tone under the voice. The WAV is the full narration. Match footage is not in this file. ${grokNote}`,
+    illustrativeClips: clips.map((clip) => ({ file: path.relative(root, clip.file), seconds: clip.seconds, model: clip.model })),
     illustratedFilm: true,
     programmeSeconds: programme,
     fileSeconds: pictureSeconds,
@@ -931,12 +1017,13 @@ async function produceVideo(state: JobState, dataDir: string, source: VersionSou
         detail: content.previewNote,
       },
     ],
-    costs: [localUsage("Picture cut assembled with ffmpeg on this machine. No stock footage was fetched.")],
-    events: ["Illustrated programme assembled. It is not an archive edit."],
+    costs: [localUsage("Picture cut assembled with ffmpeg on this machine. No stock footage was fetched."), ...clipCosts],
+    events: ["Illustrated programme assembled. It is not an archive edit.", grokNote],
   };
 }
 
 function produceQa(state: JobState): ProducedPiece {
+  loadSkill("qa");
   const topic = chosenTopic(state);
   const checks = [
     ...assessScript(approved(state, "script")),
@@ -1037,9 +1124,16 @@ function listFiles(dir: string, prefix = ""): string[] {
   return out;
 }
 
-async function elevenLabsToFile(config: ProviderConfig, text: string, file: string) {
+async function elevenLabsToFile(
+  config: ProviderConfig,
+  original: string,
+  voiced: { spoken: string; guide: { written: string; spoken: string }[] },
+  file: string,
+) {
   const voice = process.env.ELEVENLABS_VOICE_ID || "onwK4e9ZLuTAKqWW03F9";
-  const model = process.env.ELEVENLABS_MODEL || "eleven_multilingual_v2";
+  const model = voiceModel();
+  const locator = await pronunciationLocator(config, voiced.guide);
+  const text = locator ? original : voiced.spoken;
   const chunks = chunkText(text, 8000);
   const buffers: Buffer[] = [];
   for (const chunk of chunks) {
@@ -1053,7 +1147,8 @@ async function elevenLabsToFile(config: ProviderConfig, text: string, file: stri
       body: JSON.stringify({
         text: chunk,
         model_id: model,
-        voice_settings: { stability: 0.4, similarity_boost: 0.75, style: 0.35, use_speaker_boost: true },
+        voice_settings: { stability: 0.62, similarity_boost: 0.75, style: 0.12, use_speaker_boost: true },
+        ...(locator ? { pronunciation_dictionary_locators: [locator] } : {}),
       }),
     });
     if (!response.ok) throw new Error(`ElevenLabs returned ${response.status}.`);
@@ -1062,30 +1157,29 @@ async function elevenLabsToFile(config: ProviderConfig, text: string, file: stri
   writeFileSync(file, Buffer.concat(buffers));
 }
 
-async function liveImage(config: ProviderConfig, prompt: string): Promise<Buffer> {
-  if (process.env.FAL_KEY) {
-    const response = await config.fetchImpl("https://fal.run/fal-ai/flux-pro", {
-      method: "POST",
-      headers: { authorization: `Key ${process.env.FAL_KEY}`, "content-type": "application/json" },
-      body: JSON.stringify({ prompt, image_size: "landscape_16_9" }),
-    });
-    if (!response.ok) throw new Error(`Image model returned ${response.status}.`);
-    const body = (await response.json()) as { images?: { url?: string }[] };
-    const url = body.images?.[0]?.url;
-    if (!url) throw new Error("Image model returned no picture.");
-    const image = await config.fetchImpl(url);
-    return Buffer.from(await image.arrayBuffer());
+async function pronunciationLocator(config: ProviderConfig, guide: { written: string; spoken: string }[]) {
+  if (process.env.ELEVENLABS_PRONUNCIATION_DICTIONARY_ID && process.env.ELEVENLABS_PRONUNCIATION_DICTIONARY_VERSION) {
+    return {
+      pronunciation_dictionary_id: process.env.ELEVENLABS_PRONUNCIATION_DICTIONARY_ID,
+      version_id: process.env.ELEVENLABS_PRONUNCIATION_DICTIONARY_VERSION,
+    };
   }
-  const response = await config.fetchImpl("https://api.openai.com/v1/images/generations", {
+  if (!guide.length) return null;
+  const response = await config.fetchImpl("https://api.elevenlabs.io/v1/pronunciation-dictionaries/add-from-rules", {
     method: "POST",
-    headers: { authorization: `Bearer ${process.env.OPENAI_API_KEY}`, "content-type": "application/json" },
-    body: JSON.stringify({ model: process.env.STUDIO_IMAGE_MODEL || "gpt-image-1", prompt, size: "1536x1024" }),
+    headers: {
+      "xi-api-key": process.env.ELEVENLABS_API_KEY ?? "",
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({
+      name: `FutbolKing names ${Date.now()}`,
+      rules: guide.map((item) => ({ type: "alias", string_to_replace: item.written, alias: item.spoken })),
+    }),
   });
-  if (!response.ok) throw new Error(`Image model returned ${response.status}.`);
-  const body = (await response.json()) as { data?: { b64_json?: string }[] };
-  const b64 = body.data?.[0]?.b64_json;
-  if (!b64) throw new Error("Image model returned no picture.");
-  return Buffer.from(b64, "base64");
+  if (!response.ok) return null;
+  const body = (await response.json()) as { id?: string; version_id?: string };
+  if (!body.id || !body.version_id) return null;
+  return { pronunciation_dictionary_id: body.id, version_id: body.version_id };
 }
 
 function chunkText(text: string, size: number): string[] {
@@ -1136,8 +1230,8 @@ function pushCost(state: JobState, stage: StageKey, version: number, usage: Usag
     version,
     provider: usage.provider,
     model: usage.model,
-    unit: usage.characters ? "characters" : usage.images ? "images" : "tokens",
-    quantity: usage.characters || usage.images || usage.inputTokens + usage.outputTokens,
+  unit: usage.characters ? "characters" : usage.images ? "images" : usage.seconds ? "seconds" : "tokens",
+  quantity: usage.characters || usage.images || usage.seconds || usage.inputTokens + usage.outputTokens,
     estimatedUsd: usage.estimatedUsd,
     chargedUsd: mock ? 0 : usage.estimatedUsd,
     mock,
@@ -1199,12 +1293,6 @@ function workingLabel(key: StageKey): string {
 
 const MOCK_NOTE =
   "Mock mode. This briefing was written from the studio library, not from a live web search. Check every date against the sources before you publish.";
-
-const HOUSE_SYSTEM = `You are the FutbolKing documentary desk. British English. One emotional story, a cold open inside the moment, 12 to 15 minutes at 165 to 180 words a minute. Name the player and the club in the title. Never invent a quotation and attribute it to a real person. Never use television audio. Spell Mohamed Salah that way when he is the subject. Reply with JSON only.`;
-
-function scriptPrompt(topic: TopicCandidate, brief: string, feedback: string | null): string {
-  return `Write a JSON script for this topic: ${topic.title}. Logline: ${topic.logline}. Brief: ${brief}. Feedback: ${feedback ?? "none"}. Fields: title, coldOpen, chapters[{id,title,narration}], spokenText, sources[{publisher,title,date,url,note}]. spokenText must be 2100 to 2500 words, cold open first, no quotation marks.`;
-}
 
 function normaliseResearch(text: string, state: JobState): ResearchContent {
   const parsed = extractJson(text) as Partial<ResearchContent>;

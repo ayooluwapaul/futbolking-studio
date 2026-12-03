@@ -57,11 +57,13 @@ The narration is a local British voice in mock mode. It is there so you can hear
 ## 3. Turn on the paid tools, when you want them
 
 1. Copy `.env.example` to a file named `.env.local` in the project folder.
-2. Paste the keys you have. You do not need all of them.
-   - `ANTHROPIC_API_KEY` for the writing. The model is Claude Opus 5.5 unless you set `STUDIO_LLM_MODEL`.
-   - `ELEVENLABS_API_KEY` for the voice. Leave the voice id as the stock British voice, or pick another stock voice in your ElevenLabs library. Do not upload a recording of a real commentator.
-   - `FAL_KEY` or `OPENAI_API_KEY` for thumbnails.
-   - `TAVILY_API_KEY` if you want live research to search the web.
+2. Paste the keys for the desks you want live. Mock mode ignores them. A live job needs at least one language-model key. Each desk then asks for its own key when it runs, and the error names the variable.
+   - `ANTHROPIC_API_KEY`, from [console.anthropic.com](https://console.anthropic.com/). Claude Fable 5.2 writes the research, the script, the storyboard, the thumbnail concepts and the metadata.
+   - `GEMINI_API_KEY`, from [aistudio.google.com/apikey](https://aistudio.google.com/apikey). Gemini 4 Neon is the fact-check, on purpose a different lab from the writer. If you only have Anthropic, set `STUDIO_FACTCHECK_MODEL=claude-fable-5-2` and accept that the critic is the same family.
+   - `EXA_API_KEY`, from [exa.ai](https://exa.ai/). This is the search that comes back with pages the research desk can cite. `TAVILY_API_KEY` from [tavily.com](https://tavily.com/) is used only when Exa is unset.
+   - `ELEVENLABS_API_KEY`, from [elevenlabs.io](https://elevenlabs.io/). The model defaults to `eleven_v4`. Leave the voice id as the stock British voice, or pick another stock voice. Do not upload a recording of a real commentator. The studio sends the house name list as a pronunciation dictionary.
+   - `OPENAI_API_KEY`, from [platform.openai.com/api-keys](https://platform.openai.com/api-keys), for GPT Image 2.6 Sunburst thumbnails. `FAL_KEY` from [fal.ai/dashboard/keys](https://fal.ai/dashboard/keys) is the alternative, including Ideogram 4.6 if you set `STUDIO_IMAGE_MODEL=ideogram-4.6`.
+   - `XAI_API_KEY`, from [console.x.ai](https://console.x.ai/), for two six-second Grok Imagine clips in a full live cut. Without it, the editor still cuts the film, from title cards, and says the video model was not called.
 3. Stop the studio with Ctrl+C and start it again.
 4. On **New production**, choose **Live providers**. A live job with no language-model key is refused, with a message that says what to set. Mock jobs ignore the keys, so the demo cannot spend money by accident.
 

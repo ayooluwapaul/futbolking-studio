@@ -1,4 +1,6 @@
-import { llmUsd, ttsUsd, type LlmModelId, QUALITY_LLM } from "./pricing";
+import { writeFileSync } from "node:fs";
+import { deskModel, imageModel, modelVendor, videoModel } from "./models";
+import { imageUsd, quoteLlm, ttsUsd, videoUsd } from "./pricing";
 
 export type Usage = {
   provider: string;
@@ -7,6 +9,7 @@ export type Usage = {
   outputTokens: number;
   characters: number;
   images: number;
+  seconds?: number;
   estimatedUsd: number;
   detail: string;
 };
@@ -21,50 +24,74 @@ export type ProviderConfig = {
 };
 
 const QUALITY_TOKENS: Record<string, { input: number; output: number }> = {
-  research: { input: 6500, output: 2800 },
-  script: { input: 9000, output: 4200 },
-  "script-revision": { input: 8000, output: 3800 },
-  metadata: { input: 7000, output: 1800 },
+  research: { input: 8000, output: 3000 },
+  script: { input: 12000, output: 5000 },
+  "script-revision": { input: 10000, output: 4500 },
+  factcheck: { input: 10000, output: 1500 },
+  storyboard: { input: 8000, output: 2500 },
+  thumbnail: { input: 5000, output: 1500 },
+  metadata: { input: 7000, output: 2000 },
   qa: { input: 6000, output: 900 },
 };
 
 export function mockLlmUsage(kind: keyof typeof QUALITY_TOKENS | string): Usage {
   const tokens = QUALITY_TOKENS[kind] ?? { input: 4000, output: 1500 };
+  const model = deskModel(kind === "script-revision" ? "script" : kind);
+  const vendor = modelVendor(model);
+  const priced = quoteLlm(model, tokens.input, tokens.output);
   return {
-    provider: "anthropic",
-    model: QUALITY_LLM,
+    provider: vendor === "other" ? "language-model" : vendor,
+    model,
     inputTokens: tokens.input,
     outputTokens: tokens.output,
     characters: 0,
     images: 0,
-    estimatedUsd: round(llmUsd(QUALITY_LLM, tokens.input, tokens.output)),
-    detail: "Quality-first estimate for Claude Opus 5.5. Mock mode did not call the model and did not charge this.",
+    estimatedUsd: round(priced),
+    detail: `Quality-first estimate for ${model}. Mock mode did not call the model and did not charge this.`,
   };
 }
 
 export function mockVoiceUsage(characters: number): Usage {
   return {
     provider: "elevenlabs",
-    model: "eleven_multilingual_v2",
+    model: process.env.ELEVENLABS_MODEL?.trim() || "eleven_v4",
     inputTokens: 0,
     outputTokens: 0,
     characters,
     images: 0,
     estimatedUsd: round(ttsUsd(characters)),
-    detail: "Quality-first estimate at $0.08 per 1,000 characters. Mock mode used a local British voice and did not charge this.",
+    detail: "Quality-first estimate at $0.08 per 1,000 characters for Eleven v4. Mock mode used a local British voice and did not charge this.",
   };
 }
 
 export function mockImageUsage(images: number): Usage {
+  const model = imageModel();
   return {
     provider: "image",
-    model: "premium-still",
+    model,
     inputTokens: 0,
     outputTokens: 0,
     characters: 0,
     images,
-    estimatedUsd: round(images * 0.08),
-    detail: "Budget of $0.08 an image for a premium stills model. Mock mode painted original posters locally and did not charge this.",
+    estimatedUsd: round(imageUsd(images)),
+    detail: `Working estimate of $0.20 an image for ${model}. Sunburst is token-billed, so confirm the invoice. Mock mode painted original posters locally and did not charge this.`,
+  };
+}
+
+export function videoUsage(seconds: number, charged: boolean): Usage {
+  const model = videoModel();
+  return {
+    provider: "xai",
+    model,
+    inputTokens: 0,
+    outputTokens: 0,
+    characters: 0,
+    images: 0,
+    seconds,
+    estimatedUsd: round(videoUsd(seconds, "1080p")),
+    detail: charged
+      ? `grok-imagine-video-1.5 at 1080p, $0.25 a second, ${seconds} seconds. Estimate from the published list, not an invoice.`
+      : "Grok Imagine was not called. The cut is title cards. The $0.25 a second is what 1080p would have cost.",
   };
 }
 
@@ -105,8 +132,11 @@ export function providerPresence() {
   return {
     anthropic: Boolean(process.env.ANTHROPIC_API_KEY),
     openai: Boolean(process.env.OPENAI_API_KEY),
+    google: Boolean(process.env.GEMINI_API_KEY),
+    xai: Boolean(process.env.XAI_API_KEY),
     elevenlabs: Boolean(process.env.ELEVENLABS_API_KEY),
     fal: Boolean(process.env.FAL_KEY),
+    exa: Boolean(process.env.EXA_API_KEY),
     tavily: Boolean(process.env.TAVILY_API_KEY),
     llmBase: Boolean(process.env.LLM_BASE_URL),
     piper: Boolean(process.env.PIPER_BIN),
@@ -115,9 +145,9 @@ export function providerPresence() {
 
 export function assertLiveCredentials() {
   const present = providerPresence();
-  if (!present.anthropic && !present.openai && !present.llmBase) {
+  if (!present.anthropic && !present.openai && !present.google && !present.xai && !present.llmBase) {
     throw new Error(
-      "Live mode needs a language model. Set ANTHROPIC_API_KEY, OPENAI_API_KEY, or LLM_BASE_URL for a local OpenAI-compatible server. Mock mode needs nothing.",
+      "Live mode needs a language model. The quality stack uses ANTHROPIC_API_KEY for Claude Fable 5.2 and GEMINI_API_KEY for the fact-check. OPENAI_API_KEY, XAI_API_KEY, or LLM_BASE_URL also open a live job. Mock mode needs nothing.",
     );
   }
 }
@@ -128,17 +158,22 @@ export async function completeText(config: ProviderConfig, system: string, user:
   if (config.mode === "mock") {
     return { text: "", usage: mockLlmUsage(kind) };
   }
-  const present = providerPresence();
+  const model = deskModel(kind);
   if (process.env.LLM_BASE_URL) {
-    return openaiCompatible(config, process.env.LLM_BASE_URL, system, user, kind);
+    return openaiCompatible(config, process.env.LLM_BASE_URL, system, user, kind, model);
   }
-  if (present.anthropic) return anthropic(config, system, user, kind);
-  if (present.openai) return openaiCompatible(config, "https://api.openai.com/v1", system, user, kind);
-  throw new Error("No language-model credential is configured.");
+  const vendor = modelVendor(model);
+  if (vendor === "anthropic") return anthropic(config, system, user, kind, model);
+  if (vendor === "google") return gemini(config, system, user, kind, model);
+  if (vendor === "xai") return openaiCompatible(config, "https://api.x.ai/v1", system, user, kind, model);
+  if (vendor === "openai") return openaiCompatible(config, "https://api.openai.com/v1", system, user, kind, model);
+  throw new Error(`No adapter for model ${model}. Set STUDIO_${kind.toUpperCase()}_MODEL to a Claude, Gemini, GPT, or Grok model, or set LLM_BASE_URL.`);
 }
 
-async function anthropic(config: ProviderConfig, system: string, user: string, kind: string): Promise<ChatResult> {
-  const model = (process.env.STUDIO_LLM_MODEL || "claude-opus-5-5") as LlmModelId;
+async function anthropic(config: ProviderConfig, system: string, user: string, kind: string, model: string): Promise<ChatResult> {
+  if (!process.env.ANTHROPIC_API_KEY) {
+    throw new Error(`${kind} is set to ${model}, which needs ANTHROPIC_API_KEY.`);
+  }
   const response = await config.fetchImpl("https://api.anthropic.com/v1/messages", {
     method: "POST",
     headers: {
@@ -161,27 +196,67 @@ async function anthropic(config: ProviderConfig, system: string, user: string, k
   const text = body.content?.map((part) => part.text ?? "").join("\n") ?? "";
   const inputTokens = body.usage?.input_tokens ?? 0;
   const outputTokens = body.usage?.output_tokens ?? 0;
-  const priced = model in { "claude-opus-5-5": 1, "claude-sonnet-5-5": 1, "claude-haiku-5-5": 1 } ? (model as LlmModelId) : "claude-opus-5-5";
   return {
     text,
-    usage: {
-      provider: "anthropic",
-      model,
-      inputTokens,
-      outputTokens,
-      characters: 0,
-      images: 0,
-      estimatedUsd: round(llmUsd(priced, inputTokens, outputTokens)),
-      detail: `Live call, ${kind}. Estimate from the published list price, not an invoice.`,
-    },
+    usage: usageFor(kind, "anthropic", model, inputTokens, outputTokens),
   };
 }
 
-async function openaiCompatible(config: ProviderConfig, base: string, system: string, user: string, kind: string): Promise<ChatResult> {
-  const model = process.env.STUDIO_LLM_MODEL || "gpt-4.1";
+async function gemini(config: ProviderConfig, system: string, user: string, kind: string, model: string): Promise<ChatResult> {
+  if (!process.env.GEMINI_API_KEY) {
+    throw new Error(`${kind} is set to ${model}, which needs GEMINI_API_KEY. Or set STUDIO_FACTCHECK_MODEL to a Claude model if that is the key you have.`);
+  }
+  const response = await config.fetchImpl(
+    `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+    {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-goog-api-key": process.env.GEMINI_API_KEY,
+      },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: system }] },
+        contents: [{ role: "user", parts: [{ text: user }] }],
+        generationConfig: { maxOutputTokens: 8000 },
+      }),
+    },
+  );
+  if (!response.ok) throw new Error(`Gemini returned ${response.status}.`);
+  const body = (await response.json()) as {
+    candidates?: { content?: { parts?: { text?: string }[] } }[];
+    usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
+  };
+  const text = body.candidates?.[0]?.content?.parts?.map((part) => part.text ?? "").join("\n") ?? "";
+  return {
+    text,
+    usage: usageFor(
+      kind,
+      "google",
+      model,
+      body.usageMetadata?.promptTokenCount ?? 0,
+      body.usageMetadata?.candidatesTokenCount ?? 0,
+    ),
+  };
+}
+
+async function openaiCompatible(
+  config: ProviderConfig,
+  base: string,
+  system: string,
+  user: string,
+  kind: string,
+  model: string,
+): Promise<ChatResult> {
   const headers: Record<string, string> = { "content-type": "application/json" };
-  if (process.env.OPENAI_API_KEY && base.includes("openai.com")) headers.authorization = `Bearer ${process.env.OPENAI_API_KEY}`;
-  if (process.env.LLM_API_KEY) headers.authorization = `Bearer ${process.env.LLM_API_KEY}`;
+  if (base.includes("openai.com")) {
+    if (!process.env.OPENAI_API_KEY) throw new Error(`${kind} is set to ${model}, which needs OPENAI_API_KEY.`);
+    headers.authorization = `Bearer ${process.env.OPENAI_API_KEY}`;
+  } else if (base.includes("x.ai")) {
+    if (!process.env.XAI_API_KEY) throw new Error(`${kind} is set to ${model}, which needs XAI_API_KEY.`);
+    headers.authorization = `Bearer ${process.env.XAI_API_KEY}`;
+  } else if (process.env.LLM_API_KEY) {
+    headers.authorization = `Bearer ${process.env.LLM_API_KEY}`;
+  }
   const response = await config.fetchImpl(`${base.replace(/\/$/, "")}/chat/completions`, {
     method: "POST",
     headers,
@@ -198,38 +273,196 @@ async function openaiCompatible(config: ProviderConfig, base: string, system: st
     choices?: { message?: { content?: string } }[];
     usage?: { prompt_tokens?: number; completion_tokens?: number };
   };
+  const local = Boolean(process.env.LLM_BASE_URL) && base === process.env.LLM_BASE_URL;
+  const provider = base.includes("openai.com") ? "openai" : base.includes("x.ai") ? "xai" : "openai-compatible";
+  const inputTokens = body.usage?.prompt_tokens ?? 0;
+  const outputTokens = body.usage?.completion_tokens ?? 0;
   return {
     text: body.choices?.[0]?.message?.content ?? "",
+    usage: local
+      ? {
+          provider,
+          model,
+          inputTokens,
+          outputTokens,
+          characters: 0,
+          images: 0,
+          estimatedUsd: 0,
+          detail: `Live call via ${base} for ${kind}. Cost is whatever that server bills. The studio does not invent a price for a local model.`,
+        }
+      : usageFor(kind, provider, model, inputTokens, outputTokens),
+  };
+}
+
+export async function searchWeb(config: ProviderConfig, query: string): Promise<{ notes: string; usage: Usage | null }> {
+  if (config.mode === "mock") return { notes: "", usage: null };
+  if (process.env.EXA_API_KEY) return exaSearch(config, query);
+  if (process.env.TAVILY_API_KEY) return tavilySearch(config, query);
+  return { notes: "", usage: null };
+}
+
+async function exaSearch(config: ProviderConfig, query: string): Promise<{ notes: string; usage: Usage }> {
+  const response = await config.fetchImpl("https://api.exa.ai/search", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-api-key": process.env.EXA_API_KEY ?? "" },
+    body: JSON.stringify({
+      query,
+      type: "auto",
+      numResults: 6,
+      contents: { text: { maxCharacters: 900 } },
+    }),
+  });
+  if (!response.ok) throw new Error(`Exa returned ${response.status}.`);
+  const body = (await response.json()) as { results?: { title?: string; url?: string; text?: string }[] };
+  const notes = (body.results ?? [])
+    .map((result, index) => `${index + 1}. ${result.title ?? ""} ${result.url ?? ""}\n${result.text ?? ""}`)
+    .join("\n\n");
+  return {
+    notes,
     usage: {
-      provider: base.includes("openai.com") ? "openai" : "openai-compatible",
-      model,
-      inputTokens: body.usage?.prompt_tokens ?? 0,
-      outputTokens: body.usage?.completion_tokens ?? 0,
+      provider: "exa",
+      model: "exa-search",
+      inputTokens: 0,
+      outputTokens: 0,
       characters: 0,
       images: 0,
-      estimatedUsd: 0,
-      detail: `Live call via ${base} for ${kind}. Cost is whatever that server bills. The studio does not invent a price for a local model.`,
+      estimatedUsd: 0.01,
+      detail: "One Exa search. About a cent. Confirm the current Exa price. The citations are the results, not a summary the model invented.",
     },
   };
 }
 
-export async function searchWeb(config: ProviderConfig, query: string): Promise<string> {
-  if (config.mode === "mock" || !process.env.TAVILY_API_KEY) return "";
+async function tavilySearch(config: ProviderConfig, query: string): Promise<{ notes: string; usage: Usage }> {
   const response = await config.fetchImpl("https://api.tavily.com/search", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
       api_key: process.env.TAVILY_API_KEY,
       query,
-      max_results: 5,
+      max_results: 6,
       search_depth: "advanced",
     }),
   });
-  if (!response.ok) throw new Error(`Search returned ${response.status}.`);
+  if (!response.ok) throw new Error(`Tavily returned ${response.status}.`);
   const body = (await response.json()) as { results?: { title?: string; url?: string; content?: string }[] };
-  return (body.results ?? [])
+  const notes = (body.results ?? [])
     .map((result, index) => `${index + 1}. ${result.title ?? ""} ${result.url ?? ""}\n${result.content ?? ""}`)
     .join("\n\n");
+  return {
+    notes,
+    usage: {
+      provider: "tavily",
+      model: "tavily-advanced",
+      inputTokens: 0,
+      outputTokens: 0,
+      characters: 0,
+      images: 0,
+      estimatedUsd: 0.016,
+      detail: "One advanced Tavily search, their published credit rate. Exa is the default when EXA_API_KEY is set.",
+    },
+  };
+}
+
+const IMAGE_SAFETY =
+  " Original illustration, not a photograph of a real footballer, no named player's face, no club crest, no league badge, no sponsor logo.";
+
+export async function generateImage(config: ProviderConfig, prompt: string): Promise<Buffer> {
+  const model = imageModel();
+  const safe = `${prompt}${IMAGE_SAFETY}`;
+  if (model.startsWith("gpt-image") && process.env.OPENAI_API_KEY) {
+    const response = await config.fetchImpl("https://api.openai.com/v1/images/generations", {
+      method: "POST",
+      headers: { authorization: `Bearer ${process.env.OPENAI_API_KEY}`, "content-type": "application/json" },
+      body: JSON.stringify({ model, prompt: safe, size: "1536x1024" }),
+    });
+    if (!response.ok) throw new Error(`Image model returned ${response.status}.`);
+    const body = (await response.json()) as { data?: { b64_json?: string }[] };
+    const b64 = body.data?.[0]?.b64_json;
+    if (!b64) throw new Error("Image model returned no picture.");
+    return Buffer.from(b64, "base64");
+  }
+  if (process.env.FAL_KEY) {
+    const endpoint = falEndpoint(model);
+    const response = await config.fetchImpl(`https://fal.run/${endpoint}`, {
+      method: "POST",
+      headers: { authorization: `Key ${process.env.FAL_KEY}`, "content-type": "application/json" },
+      body: JSON.stringify({ prompt: safe, image_size: "landscape_16_9" }),
+    });
+    if (!response.ok) throw new Error(`Image model returned ${response.status}.`);
+    const body = (await response.json()) as { images?: { url?: string }[]; image?: { url?: string } };
+    const url = body.images?.[0]?.url ?? body.image?.url;
+    if (!url) throw new Error("Image model returned no picture.");
+    const image = await config.fetchImpl(url);
+    if (!image.ok) throw new Error(`Image download returned ${image.status}.`);
+    return Buffer.from(await image.arrayBuffer());
+  }
+  throw new Error("Live thumbnails need OPENAI_API_KEY for GPT Image, or FAL_KEY. Mock mode paints original posters without a key.");
+}
+
+function falEndpoint(model: string): string {
+  if (model === "gpt-image-2.6-sunburst") return "openai/gpt-image-2.6/sunburst/text-to-image";
+  if (model === "ideogram-4.6") return "ideogram/v4.6";
+  if (model === "flux-pro" || model === "fal-ai/flux-pro") return "fal-ai/flux-pro";
+  return model.includes("/") ? model : `fal-ai/${model}`;
+}
+
+export async function generateIllustrativeClip(
+  config: ProviderConfig,
+  prompt: string,
+  file: string,
+): Promise<Usage> {
+  if (!process.env.XAI_API_KEY) throw new Error("Illustrative clips need XAI_API_KEY.");
+  const model = videoModel();
+  const duration = 6;
+  const started = await config.fetchImpl("https://api.x.ai/v1/videos/generations", {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${process.env.XAI_API_KEY}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({
+      model,
+      prompt,
+      duration,
+      aspect_ratio: "16:9",
+      resolution: "1080p",
+    }),
+  });
+  if (!started.ok) throw new Error(`Grok Imagine returned ${started.status}.`);
+  const startBody = (await started.json()) as { request_id?: string };
+  if (!startBody.request_id) throw new Error("Grok Imagine returned no request id.");
+  for (let attempt = 0; attempt < 40; attempt += 1) {
+    await config.sleep(2000);
+    const polled = await config.fetchImpl(`https://api.x.ai/v1/videos/${startBody.request_id}`, {
+      headers: { authorization: `Bearer ${process.env.XAI_API_KEY}` },
+    });
+    if (!polled.ok) throw new Error(`Grok Imagine poll returned ${polled.status}.`);
+    const body = (await polled.json()) as { status?: string; video?: { url?: string }; error?: string };
+    if (body.status === "failed") throw new Error(body.error || "Grok Imagine failed to make the clip.");
+    if (body.status === "done" && body.video?.url) {
+      const video = await config.fetchImpl(body.video.url);
+      if (!video.ok) throw new Error(`Grok Imagine download returned ${video.status}.`);
+      writeFileSync(file, Buffer.from(await video.arrayBuffer()));
+      return videoUsage(duration, true);
+    }
+  }
+  throw new Error("Grok Imagine did not finish within the wait. Retry the video stage. The narration was not published.");
+}
+
+function usageFor(kind: string, provider: string, model: string, inputTokens: number, outputTokens: number): Usage {
+  const known = quoteLlm(model, inputTokens, outputTokens);
+  return {
+    provider,
+    model,
+    inputTokens,
+    outputTokens,
+    characters: 0,
+    images: 0,
+    estimatedUsd: round(known),
+    detail: known
+      ? `Live call, ${kind}. Estimate from the published list price, not an invoice.`
+      : `Live call, ${kind}, on ${model}. This model is not in the price table, so the estimate is $0 rather than a made-up rate.`,
+  };
 }
 
 export function extractJson(text: string): unknown {

@@ -1,6 +1,6 @@
 # What a video costs
 
-Prices below are published list prices as of 2 December 2026. They are estimates, not invoices. Confirm them on the vendor's own page before you buy a plan. The figures are the same ones the ledger uses (`src/studio/pricing.ts`).
+Prices below are published list prices as of 3 December 2026, except where a line says it is a working estimate. They are estimates, not invoices. Confirm them on the vendor's own page before you buy a plan. The figures are the same ones the ledger uses (`src/studio/pricing.ts`).
 
 A FutbolKing film in this studio is about 2,200 spoken words, roughly 13 minutes at 172 words a minute, and about 12,000 to 14,000 characters of narration. Thumbnails are four concepts and four finals.
 
@@ -10,19 +10,27 @@ This is the stack the owner asked for: a frontier model for the writing, ElevenL
 
 | Piece | Assumption | Estimate |
 | --- | --- | --- |
-| Research, Claude Opus 5.5 | 6,500 in / 2,800 out at $4 and $20 per million tokens | $0.08 |
-| Script, one pass | 9,000 in / 4,200 out | $0.12 |
-| Metadata | 7,000 in / 1,800 out | $0.06 |
-| One automatic or requested script revision | similar to the script pass | $0.11 |
-| Narration, ElevenLabs quality model | 13,000 characters at $0.08 per 1,000 | $1.04 |
+| Research, Claude Fable 5.2 | 8,000 in / 3,000 out at $8 and $40 per million tokens | $0.18 |
+| Exa search | one search, about a cent. Confirm Exa's current price | $0.01 |
+| Script, one pass, Claude Fable 5.2 | 12,000 in / 5,000 out | $0.30 |
+| Fact-check, Gemini 4 Neon | 10,000 in / 1,500 out at $3 and $15 per million | $0.05 |
+| Storyboard, Claude Fable 5.2 | 8,000 in / 2,500 out | $0.16 |
+| Thumbnail concepts, Claude Fable 5.2 | 5,000 in / 1,500 out, twice (concepts and finals) | $0.20 |
+| Metadata, Claude Fable 5.2 | 7,000 in / 2,000 out | $0.14 |
+| One script revision, writer and critic | similar to those two passes | $0.35 |
+| Narration, Eleven v4 | 13,000 characters at $0.08 per 1,000. v3 and Multilingual v2 are the same rate | $1.04 |
 | A second narration, if you send it back | the same again | $1.04 |
-| Eight images | $0.08 each, a budget rate for Flux Pro or a similar premium still | $0.64 |
+| Eight images, GPT Image 2.6 Sunburst | $0.20 each. Sunburst is token-billed, so this is a working estimate for a landscape poster, not a tariff | $1.60 |
+| Two Grok Imagine clips | `grok-imagine-video-1.5`, 6 seconds, 1080p, at the published $0.25 a second | $3.00 |
 | Picture cut | ffmpeg on your machine | $0 |
 | QA | local house checks | $0 |
-| **First clean pass** | research, script, metadata, one narration, eight images | **about $2** |
-| **A fussy film** | three script passes, two narrations, two thumbnail rounds | **about $5 to $8** |
+| **First clean pass** | the rows above, once, including the two clips | **about $6.70** |
+| **First clean pass without Grok** | leave `XAI_API_KEY` unset. The cut is title cards | **about $3.70** |
+| **A fussy film** | three script-and-critic passes, two narrations, two thumbnail rounds, four clips | **about $14** |
 
-Opus is cheap on a script of this length because the script is a few thousand tokens, not a coding session. The voice is the line that moves. ElevenLabs bills the quality models (v3, v4 and Multilingual v2) at $0.08 per 1,000 characters, and they treat 1,000 characters as about a minute, which matches a 13-minute film at roughly a dollar.
+Fable is still cheap next to the pictures. The voice is about a dollar. The new line that moves is Grok, because 1080p is 25 cents a second and a clip is several seconds. Two clips are three dollars. A film of generated footage would be a different budget, and it would still not be licensed match action.
+
+ElevenLabs bills the quality models (v4, v3 and Multilingual v2) at $0.08 per 1,000 characters. v4 is the default because it applies pronunciation-dictionary phonemes. v3 does too. Multilingual v2 does not.
 
 The ledger in the app shows this quality-first estimate even in mock mode, and it shows $0 charged. Live mode shows the estimate from the tokens or characters the provider returned. It is still an estimate, not a bill.
 
@@ -38,7 +46,7 @@ The ledger in the app shows this quality-first estimate even in mock mode, and i
 
 You give up the voice, first. A documentary channel is mostly a voice. The posters are second: the painter makes a consistent original poster, not a photograph a viewer would mistake for a match still. The writing from a strong local model can be close enough to edit, which is what the gates are for.
 
-A middle setting, if you want it later, is Claude Sonnet 5.5 at $2 / $10 per million tokens for the writing, and the ElevenLabs quality voice unchanged. The script passes fall to a few cents. The dollar is still the narration.
+A middle setting is Claude Opus 5.5 at $4 / $20 per million tokens for the writing desks, Gemini left on the critic, and the ElevenLabs voice unchanged. Set `STUDIO_LLM_MODEL=claude-opus-5-5`. The fact-check stays on Neon unless you also set `STUDIO_FACTCHECK_MODEL`. The dollar is still the narration, and the three dollars are still the clips.
 
 ## What is not in either column
 

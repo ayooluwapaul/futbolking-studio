@@ -154,6 +154,11 @@ export type ScriptContent = {
   verifyBeforePublish: string[];
   visualNotes: string[];
   handover: string;
+  factCheck?: {
+    model: string;
+    verdict: "pass" | "fail";
+    findings: { claim: string; status: "pass" | "fail" | "warn"; detail: string }[];
+  };
 };
 
 export type AudioContent = {
@@ -246,6 +251,7 @@ export type VideoContent = {
   captionFile: string;
   edlFile: string;
   footageCleared: false;
+  illustrativeClips?: { file: string; seconds: number; model: string }[];
 };
 
 export type QaCheck = {
