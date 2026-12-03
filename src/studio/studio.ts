@@ -30,7 +30,9 @@ import {
 } from "./desks";
 import { loadSkill } from "./skills";
 import { voiceModel } from "./models";
-import { assembleVideo, ensureDir, estimateChars, measuredWpm, speakWithEspeak, stitchProgramme, wavDuration, writeOriginalBed, writeToneWav } from "./media";
+import { assembleVideo, ensureDir, estimateChars, measuredWpm, speakWithEspeak, stitchProgramme, wavDuration, writeOriginalBed, writePlaceholderClip, writeToneWav } from "./media";
+import { clipWindow, creditsFor, labelRisk, normaliseClipQueries, queriesFromStoryboard, trimClip } from "./clips";
+import { gatherLiveClips } from "./clip-fetch";
 import { ancestors, dependents } from "./pipeline";
 import { renderCard, renderPoster } from "./poster";
 import {
@@ -62,6 +64,7 @@ import {
   type AgentId,
   type AssetRef,
   type AudioContent,
+  type ClipsContent,
   type CostEntry,
   type Deliverable,
   type DeliverableVersion,
@@ -498,6 +501,12 @@ function applyAction(state: JobState, input: ActionInput) {
         throw new StudioError(400, "An override needs a proper reason, at least a sentence.");
       }
     }
+    if (stageKey === "clips") {
+      const clips = currentContent<ClipsContent>(state, "clips");
+      if (clips.clips.some((clip) => clip.decision === "undecided")) {
+        throw new StudioError(400, "Decide every clip. Approving the stage does not approve a clip you have not marked.");
+      }
+    }
     if (stageKey === "package") {
       if (!input.packageAck) {
         throw new StudioError(400, "Tick the confirmation. This studio will not treat silence as permission to publish, and it will not publish for you.");
@@ -525,6 +534,34 @@ function applyAction(state: JobState, input: ActionInput) {
   if (input.action === "regenerate") {
     queueRerun(state, stageKey, "regenerate", input.feedback?.trim() || null);
     pushHistory(state, actor, "regenerate", stageKey, stage.currentVersion, input.feedback ?? null, null, null);
+    refresh(state);
+    return;
+  }
+  if (input.action === "decide_clip") {
+    if (stage.held) throw new StudioError(409, "This stage is paused. Resume it before you decide.");
+    if (stage.status !== "awaiting_approval" && stage.status !== "approved") {
+      throw new StudioError(409, "Clips are not waiting for a decision.");
+    }
+    if (!input.clipId || (input.clipDecision !== "approve" && input.clipDecision !== "reject")) {
+      throw new StudioError(400, "Say which clip, and whether you approve or reject it.");
+    }
+    const version = latestVersion(state, "clips");
+    const content = version.content as ClipsContent;
+    const clip = content.clips.find((item) => item.id === input.clipId);
+    if (!clip) throw new StudioError(404, "That clip is not in this version.");
+    const wasApproved = stage.approvedVersion != null;
+    clip.decision = input.clipDecision;
+    content.credits = creditsFor(content.clips);
+    if (wasApproved) {
+      stage.approvedVersion = null;
+      stage.status = "awaiting_approval";
+      stage.approvedAt = null;
+      stage.waitingSince = nowIso();
+      stage.detail = "A clip decision changed. Approve the set again. Later stages are cleared.";
+      invalidateDownstream(state, "clips");
+    }
+    pushHistory(state, actor, "decide_clip", "clips", version.version, `${clip.id} ${input.clipDecision}`, null, null);
+    pushEvent(state, "clips", "info", `${clip.title} marked ${input.clipDecision}.`);
     refresh(state);
     return;
   }
@@ -616,6 +653,7 @@ async function runStage(state: JobState, key: StageKey, base: ProviderConfig, da
   if (key === "script") return produceScript(state, config, source, feedback);
   if (key === "audio") return produceAudio(state, config, dataDir, source, feedback);
   if (key === "storyboard") return [await produceStoryboard(state, config, source, feedback)];
+  if (key === "clips") return [await produceClips(state, config, dataDir, source, feedback)];
   if (key === "thumbnail_concepts" || key === "thumbnail") {
     return produceThumbs(state, config, dataDir, key, source, feedback);
   }
@@ -905,6 +943,11 @@ async function produceMetadata(state: JobState, config: ProviderConfig, source: 
     const result = await completeText(config, loadSkill("metadata"), metadataPrompt(script, topic, feedback), "metadata");
     return { content: normaliseMetadata(result.text, script, topic), usage: result.usage };
   });
+  const clips = approved<ClipsContent>(state, "clips");
+  const creditBlock = clips.credits.trim();
+  if (creditBlock && !call.value.content.description.includes("Sources and clips")) {
+    call.value.content.description = `${call.value.content.description.trim()}\n\nSources and clips\n${creditBlock}`;
+  }
   const notes = assessMetadata(call.value.content, topic.mustName, topic.forbiddenSpellings);
   return {
     source,
@@ -914,6 +957,87 @@ async function produceMetadata(state: JobState, config: ProviderConfig, source: 
     notes,
     costs: [call.value.usage],
     events: ["Titles, description, chapters and the licensing report are ready."],
+  };
+}
+
+async function produceClips(state: JobState, config: ProviderConfig, dataDir: string, source: VersionSource, feedback: string | null): Promise<ProducedPiece> {
+  loadSkill("clips");
+  const board = approved<StoryboardContent>(state, "storyboard");
+  const window = clipWindow();
+  const root = path.join(dataDir, "jobs", state.job.id);
+  ensureDir(path.join(root, "clips"));
+  const call = await withRetry(config, "Clips", async () => {
+    if (config.mode === "mock") {
+      const queries = queriesFromStoryboard(board).slice(0, 3);
+      const clips = [];
+      for (const [index, query] of queries.entries()) {
+        const relative = `clips/placeholder-v${(state.stages.clips.currentVersion ?? 0) + 1}-${index + 1}.mp4`;
+        const seconds = query.kind === "match" ? 6 : 4;
+        const trim = trimClip(seconds, window);
+        await writePlaceholderClip(path.join(root, relative), trim.seconds);
+        const licence = query.kind === "stock" ? "Pexels Licence" : "Platform terms, not a stock licence";
+        const platform = query.kind === "stock" ? "pexels" : query.kind === "news" ? "youtube" : "youtube";
+        const risk = labelRisk({
+          licence,
+          platform,
+          title: query.query,
+          queryKind: query.kind,
+          uploader: query.kind === "stock" ? "Pexels contributor" : "example channel",
+        });
+        clips.push({
+          id: `clip-${index + 1}`,
+          beat: query.beat,
+          query: query.query,
+          file: relative,
+          sourceUrl: query.kind === "stock" ? "https://www.pexels.com/license/" : "https://example.com/off-field",
+          uploader: query.kind === "stock" ? "Pexels contributor" : "example channel",
+          platform,
+          licence,
+          downloadedAt: nowIso(),
+          durationSeconds: trim.seconds,
+          sourceAudio: "muted" as const,
+          risk: risk.risk,
+          riskReason: `${risk.reason} Placeholder in mock mode. No file was downloaded.`,
+          decision: "undecided" as const,
+          title: query.query,
+        });
+      }
+      if (feedback?.trim()) {
+        clips[0]!.title = `${clips[0]!.title} (${feedback.trim().slice(0, 80)})`;
+      }
+      return { clips, usage: mockLlmUsage("clips") };
+    }
+    const result = await completeText(
+      config,
+      loadSkill("clips"),
+      `Storyboard:\n${board.shots.map((shot) => `${shot.number}. ${shot.picture} (${shot.rights})`).join("\n")}\nOwner feedback: ${feedback ?? "none"}`,
+      "clips",
+    );
+    const queries = normaliseClipQueries(result.text);
+    const clips = await gatherLiveClips({
+      fetchImpl: config.fetchImpl,
+      queries,
+      directory: root,
+      window,
+      now: nowIso(),
+    });
+    if (!clips.length) throw new Error("No clip was long enough to keep. Stock needs a key, and online clips need yt-dlp.");
+    return { clips, usage: result.usage };
+  });
+  const content: ClipsContent = {
+    clips: call.value.clips,
+    credits: creditsFor(call.value.clips),
+    trim: { minSeconds: window.min, maxSeconds: window.max },
+    note: "Source audio is muted. Clips play under the narration. Nothing is mirrored, cropped to hide a mark, sped up, or pitch-shifted. High-risk match footage stays out of the edit unless you approve that clip.",
+  };
+  return {
+    source,
+    feedback,
+    content,
+    assets: content.clips.map((clip) => ({ path: clip.file, kind: "video" as const, bytes: statSync(path.join(root, clip.file)).size, label: clip.title })),
+    notes: [],
+    costs: [call.value.usage],
+    events: [`${content.clips.length} clips are waiting. Decide each one. Approving the stage is not a yes for an unmarked clip.`],
   };
 }
 
@@ -953,6 +1077,10 @@ async function produceVideo(state: JobState, config: ProviderConfig, dataDir: st
   }
   const clips: { file: string; seconds: number; model: string }[] = [];
   const clipCosts: Usage[] = [];
+  const sourced = approved<ClipsContent>(state, "clips").clips.filter((clip) => clip.decision === "approve");
+  for (const clip of sourced) {
+    clips.push({ file: path.join(root, clip.file), seconds: clip.durationSeconds, model: clip.platform });
+  }
   let grokNote = "Grok Imagine was not called. Mock mode and the fast test cut use title cards only.";
   if (state.job.mode === "live" && state.job.media === "full" && process.env.XAI_API_KEY) {
     const shots = selectBroll(board);
@@ -991,6 +1119,7 @@ async function produceVideo(state: JobState, config: ProviderConfig, dataDir: st
         ? "Short test picture at 1080p. The studio build renders a 90-second illustrated opening with an original tone under the voice. The WAV is the full narration. Grok Imagine is not called on a fast test."
         : `A 1080p illustrated opening of about 90 seconds, with an original tone under the voice. The WAV is the full narration. Match footage is not in this file. ${grokNote}`,
     illustrativeClips: clips.map((clip) => ({ file: path.relative(root, clip.file), seconds: clip.seconds, model: clip.model })),
+    sourcedClips: sourced.map((clip) => ({ id: clip.id, file: clip.file, risk: clip.risk, sourceUrl: clip.sourceUrl })),
     illustratedFilm: true,
     programmeSeconds: programme,
     fileSeconds: pictureSeconds,
@@ -1066,6 +1195,7 @@ async function producePackage(state: JobState, dataDir: string): Promise<Produce
   writeFileSync(path.join(staging, "licensing.md"), licensingMarkdown(meta));
   writeFileSync(path.join(staging, "publishing.md"), publishingMarkdown(meta));
   writeFileSync(path.join(staging, "qa.json"), JSON.stringify(qa, null, 2));
+  writeFileSync(path.join(staging, "credits.md"), approved<ClipsContent>(state, "clips").credits);
   writeFileSync(path.join(staging, "approval-history.json"), JSON.stringify(state.history, null, 2));
   writeFileSync(path.join(staging, "costs.json"), JSON.stringify(state.costs, null, 2));
   writeFileSync(path.join(staging, "README.txt"), packageReadme(state));
@@ -1279,6 +1409,7 @@ function pushHistory(
 }
 
 function workingLabel(key: StageKey): string {
+  if (key === "clips") return "Clip desk is searching";
   const agent = STAGE_AGENT[key];
   const names: Record<AgentId, string> = {
     scriptwriter: "Scriptwriter is writing",

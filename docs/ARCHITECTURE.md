@@ -24,7 +24,7 @@ One job id. Stages run in this order. After the script is approved, four stages 
 ```
 research → topic → script
                       ├─ audio ─────────────┐
-                      ├─ storyboard ────────┼→ video ─┐
+                      ├─ storyboard → clips ┼→ video ─┐
                       └─ thumbnail concepts ┼→ thumbnail ┴→ metadata → qa → package
 ```
 
@@ -37,6 +37,7 @@ Metadata waits until the picture and the thumbnails are approved, so the titles 
 | Script | Scriptwriter | 12–15 minute narration, then a separate fact-check model before you see it |
 | Audio | Voice-over | Full narration, aimed at 165–180 words a minute, names from a pronunciation dictionary |
 | Storyboard | Video editor | Shot list from the editor's brief. Archive shots are marked uncleared |
+| Clips | Video editor | Search queries per beat, stock and short online clips, a risk label, and a credits list. You approve each clip |
 | Thumbnail concepts | Thumbnail designer | Four posters, one figure, two or three words, written by the thumbnail desk |
 | Metadata | Scriptwriter | Titles, description, tags, chapters, publishing notes, licensing report |
 | Video | Video editor | Illustrated opening, optional Grok Imagine b-roll, the edit decision list and captions |

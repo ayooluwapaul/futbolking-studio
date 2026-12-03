@@ -21,8 +21,8 @@ Leave the window open and go to [http://127.0.0.1:4317](http://127.0.0.1:4317). 
 You need three things installed.
 
 1. **Node.js 22 or newer.** Go to [https://nodejs.org](https://nodejs.org) and install the current version. On a Mac, the installer is a normal package. On Windows, the same. On a Linux machine, your software centre will have it, or you can use the packages from Node's own site.
-2. **ffmpeg**, **espeak-ng** and **zip**. These make the narration, the illustrated opening and the downloadable package.
-   - Mac, if you use Homebrew: `brew install ffmpeg espeak-ng`
+2. **ffmpeg**, **espeak-ng**, **yt-dlp** and **zip**. ffmpeg and espeak make the narration and the illustrated opening. yt-dlp downloads online clips for the clips desk. zip builds the package.
+   - Mac, if you use Homebrew: `brew install ffmpeg espeak-ng yt-dlp`
    - Windows: install ffmpeg from [https://ffmpeg.org](https://ffmpeg.org), and install eSpeak NG from its project page. The `zip` command is already there if you use the Ubuntu app, and on recent Windows you can turn on the built-in tar tools. If `zip` is missing, the package step will say so.
    - Ubuntu or Debian: `sudo apt install ffmpeg espeak-ng zip`
 
@@ -48,7 +48,7 @@ At each blue-gold gate you can:
 - **Pause.** You can come back tomorrow. Nothing is spent while you are away.
 - **Cancel.** Stops the job. Files already made can still be downloaded.
 
-You will be asked eleven times: research, topic, script, audio, storyboard, thumbnail concepts, metadata, video, thumbnail, QA, and the final package. The narration, the storyboard, the thumbnail concepts and the metadata are prepared together, so several of those gates can be waiting at once. Use the row of stages across the top.
+You will be asked twelve times: research, topic, script, audio, storyboard, clips, thumbnail concepts, metadata, video, thumbnail, QA, and the final package. On the clips gate, approve or reject each clip before you approve the stage. The narration, the storyboard, and the thumbnail concepts can be waiting together. Clips start after the storyboard is approved. Use the row of stages across the top.
 
 On the last gate, tick the sentence about publishing it yourself. There is no upload button. There will not be one.
 
