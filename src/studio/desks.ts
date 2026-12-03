@@ -1,0 +1,229 @@
+import { buildMetadata, buildStoryboard, thumbnailDirection } from "./content";
+import type { MetadataContent, ScriptContent, Shot, StoryboardContent, ThumbnailContent, TopicCandidate } from "./types";
+
+export function researchPrompt(brief: string, web: string, feedback: string | null): string {
+  return [
+    `Brief: ${brief}`,
+    "",
+    web ? `Search notes:\n${web}` : "Search notes: none. Mark facts unverified.",
+    "",
+    `Owner feedback: ${feedback ?? "none"}`,
+  ].join("\n");
+}
+
+export function scriptPrompt(topic: TopicCandidate, brief: string, feedback: string | null): string {
+  return [
+    `Topic: ${topic.title}`,
+    `Logline: ${topic.logline}`,
+    `Shape: ${topic.shape}`,
+    `Names the title must keep: ${topic.mustName.join(", ")}`,
+    `Brief: ${brief}`,
+    `Owner feedback: ${feedback ?? "none"}`,
+  ].join("\n");
+}
+
+export function factcheckPrompt(script: ScriptContent, researchSummary: string): string {
+  return [
+    `Research summary:\n${researchSummary}`,
+    "",
+    `Title: ${script.title}`,
+    `Cold open:\n${script.coldOpen}`,
+    "",
+    `Spoken narration:\n${script.spokenText.slice(0, 12000)}`,
+    "",
+    `Sources already on the script:\n${script.sources.map((source) => `${source.publisher}: ${source.title} ${source.url}`).join("\n") || "none"}`,
+  ].join("\n");
+}
+
+export function storyboardPrompt(script: ScriptContent, feedback: string | null): string {
+  return [
+    `Title: ${script.title}`,
+    `Cold open:\n${script.coldOpen.slice(0, 1200)}`,
+    "",
+    script.chapters.map((chapter) => `Chapter ${chapter.id}: ${chapter.title}\n${chapter.narration.slice(0, 500)}`).join("\n\n"),
+    "",
+    `Visual notes:\n${(script.visualNotes ?? []).join("\n")}`,
+    `Owner feedback: ${feedback ?? "none"}`,
+  ].join("\n");
+}
+
+export function thumbnailPrompt(topic: TopicCandidate, phase: "concepts" | "finals", feedback: string | null, favourite: string | null): string {
+  return [
+    `Phase: ${phase}`,
+    `Story: ${topic.title}`,
+    `Suggested words from research: ${topic.thumbnailWords.map((words) => words.join(" ")).join(" | ")}`,
+    favourite ? `The owner favoured concept ${favourite}.` : "No favourite yet.",
+    `Owner feedback: ${feedback ?? "none"}`,
+  ].join("\n");
+}
+
+export function metadataPrompt(script: ScriptContent, topic: TopicCandidate, feedback: string | null): string {
+  return [
+    `Approved title on the topic: ${topic.title}`,
+    `Names required: ${topic.mustName.join(", ")}`,
+    `Forbidden spellings: ${topic.forbiddenSpellings.join(", ") || "none"}`,
+    `Cold open:\n${script.coldOpen.slice(0, 800)}`,
+    `Chapters: ${script.chapters.map((chapter) => chapter.title).join(" | ")}`,
+    `Word count: ${script.wordCount}`,
+    `Sources:\n${script.sources.map((source) => `${source.publisher} — ${source.title} (${source.date}) ${source.url}`).join("\n")}`,
+    `Owner feedback: ${feedback ?? "none"}`,
+  ].join("\n");
+}
+
+export type FactCheck = {
+  model: string;
+  verdict: "pass" | "fail";
+  findings: { claim: string; status: "pass" | "fail" | "warn"; detail: string }[];
+};
+
+export function mockFactCheck(): FactCheck {
+  return {
+    model: "mock",
+    verdict: "pass",
+    findings: [
+      {
+        claim: "The demo pack was not sent to a critic model.",
+        status: "pass",
+        detail: "Mock mode skipped the live fact-check. The house rules still run. A person still reads the dates.",
+      },
+    ],
+  };
+}
+
+export function normaliseFactCheck(text: string, model: string): FactCheck {
+  const parsed = readObject(text) as Partial<FactCheck>;
+  const findings = Array.isArray(parsed.findings) ? parsed.findings : [];
+  const clean = findings
+    .filter((item) => item && typeof item.claim === "string" && typeof item.detail === "string")
+    .map((item) => ({
+      claim: item.claim,
+      detail: item.detail,
+      status: item.status === "fail" || item.status === "warn" ? item.status : "pass" as const,
+    }));
+  if (!clean.length) throw new Error("Fact-check JSON had no findings.");
+  const verdict = parsed.verdict === "fail" || clean.some((item) => item.status === "fail") ? "fail" : "pass";
+  return { model, verdict, findings: clean };
+}
+
+export function normaliseStoryboard(text: string, script: ScriptContent): StoryboardContent {
+  const fallback = buildStoryboard(script);
+  const parsed = readObject(text) as Partial<StoryboardContent>;
+  const shots = Array.isArray(parsed.shots) ? parsed.shots.filter(isShot).map(cleanShot) : [];
+  if (!shots.length) throw new Error("Storyboard JSON had no shots.");
+  return {
+    summary: typeof parsed.summary === "string" && parsed.summary.trim() ? parsed.summary.trim() : fallback.summary,
+    shots,
+    footageNote: fallback.footageNote,
+    soundtrack: fallback.soundtrack,
+    handover: typeof parsed.handover === "string" ? parsed.handover : fallback.handover,
+  };
+}
+
+export function normaliseThumbnails(
+  text: string,
+  topic: TopicCandidate,
+  phase: "concepts" | "finals",
+): ThumbnailContent {
+  const fallback = thumbnailDirection(topic, phase);
+  const parsed = readObject(text) as Partial<ThumbnailContent> & { variants?: { label?: string; overlayWords?: unknown; prompt?: string }[] };
+  const variants = (parsed.variants ?? [])
+    .map((variant, index) => {
+      const words = Array.isArray(variant.overlayWords) ? variant.overlayWords.map((word) => String(word).trim()).filter(Boolean) : [];
+      if (words.length < 2 || words.length > 3) return null;
+      return {
+        id: `${phase}-${index + 1}`,
+        label: variant.label?.trim() || (phase === "concepts" ? `Concept ${index + 1}` : `Final ${index + 1}`),
+        overlayWords: words.slice(0, 3),
+        subjectCount: 1 as const,
+        prompt: `${variant.prompt ?? `Editorial poster, words: ${words.join(" ")}`}. One original illustrated figure, not a real footballer, no club crest, no other text.`,
+      };
+    })
+    .filter((variant): variant is ThumbnailContent["variants"][number] => variant != null);
+  if (variants.length < 3) throw new Error("Thumbnail JSON needs at least three variants of two or three words.");
+  return {
+    phase,
+    variants: variants.slice(0, 4),
+    direction: typeof parsed.direction === "string" ? parsed.direction : fallback.direction,
+    likenessNote: fallback.likenessNote,
+    nicheNote: typeof parsed.nicheNote === "string" ? parsed.nicheNote : fallback.nicheNote,
+    handover: typeof parsed.handover === "string" ? parsed.handover : fallback.handover,
+  };
+}
+
+export function normaliseMetadata(text: string, script: ScriptContent, topic: TopicCandidate): MetadataContent {
+  const fallback = buildMetadata(script, topic);
+  const parsed = readObject(text) as Partial<MetadataContent>;
+  const titles = Array.isArray(parsed.titles)
+    ? parsed.titles.filter((title) => title && typeof title.text === "string" && title.text.trim())
+    : [];
+  if (!titles.length) throw new Error("Metadata JSON had no titles.");
+  if (!titles.some((title) => title.recommended)) titles[0]!.recommended = true;
+  const chapters = Array.isArray(parsed.chapters)
+    ? parsed.chapters.filter((chapter) => chapter && typeof chapter.label === "string" && Number.isFinite(chapter.seconds))
+    : [];
+  return {
+    titles: titles.map((title) => ({ text: title.text.trim(), recommended: Boolean(title.recommended), note: title.note ?? "" })),
+    description: typeof parsed.description === "string" && parsed.description.trim().length > 80 ? parsed.description : fallback.description,
+    tags: Array.isArray(parsed.tags) && parsed.tags.length ? parsed.tags.map(String).slice(0, 15) : fallback.tags,
+    hashtags: Array.isArray(parsed.hashtags) && parsed.hashtags.length ? parsed.hashtags.map(String).slice(0, 6) : fallback.hashtags,
+    chapters: chapters.length >= 4 ? chapters : fallback.chapters,
+    publishing: {
+      ...fallback.publishing,
+      ...(parsed.publishing ?? {}),
+      doNot: Array.from(new Set([...(fallback.publishing.doNot ?? []), ...((parsed.publishing?.doNot ?? []) as string[])])),
+    },
+    licensing: {
+      ...fallback.licensing,
+      ...(parsed.licensing ?? {}),
+      broadcastAudio: false,
+      footageCleared: false,
+      footage: fallback.licensing.footage,
+      verdict: fallback.licensing.verdict,
+    },
+  };
+}
+
+export function illustrativePrompt(picture: string): string {
+  const scrubbed = picture.replace(/mohamed salah|salah|klopp|liverpool|chelsea|roma|barcelona|real madrid/gi, "a football story");
+  return [
+    "Original illustrated scene for a football documentary.",
+    "No real person's likeness, no named footballer, no club crest, no league badge, no sponsor logo, no readable shirt name, no on-screen words.",
+    "Slow camera. No dialogue.",
+    scrubbed,
+  ].join(" ");
+}
+
+export function selectBroll(board: StoryboardContent): Shot[] {
+  return board.shots.filter((shot) => shot.rights === "original_graphic").slice(0, 2);
+}
+
+function isShot(value: unknown): value is Shot {
+  if (!value || typeof value !== "object") return false;
+  const shot = value as Shot;
+  return typeof shot.picture === "string" && typeof shot.narration === "string";
+}
+
+function cleanShot(shot: Shot, index: number): Shot {
+  const rights = shot.rights === "needs_licensed_footage" ? "needs_licensed_footage" : "original_graphic";
+  return {
+    number: index + 1,
+    chapterId: shot.chapterId || "chapter",
+    narration: String(shot.narration).slice(0, 180),
+    picture: shot.picture,
+    seconds: Number.isFinite(shot.seconds) ? shot.seconds : 20,
+    rights,
+    rightsNote:
+      rights === "original_graphic"
+        ? "Original illustration. No club crest, no photograph of a real player."
+        : "Intention only. The preview does not include this picture. Do not use match footage unless you hold a licence.",
+  };
+}
+
+function readObject(text: string): object {
+  const start = text.indexOf("{");
+  const end = text.lastIndexOf("}");
+  if (start < 0 || end <= start) throw new Error("The model did not return a JSON object.");
+  const parsed = JSON.parse(text.slice(start, end + 1)) as unknown;
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("The model did not return a JSON object.");
+  return parsed;
+}

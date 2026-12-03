@@ -457,6 +457,18 @@ function Preview({
           {content.wordCount} spoken words · about {content.estimatedMinutes} minutes at {content.targetWpm} wpm. {content.quotePolicy}
         </p>
         <p className="text-muted">{content.handover}</p>
+        {content.factCheck && (
+          <div className="rounded-2xl border border-line px-4 py-3">
+            <p className={content.factCheck.verdict === "fail" ? "text-clay" : "text-olive"}>
+              Fact-check ({content.factCheck.model}): {content.factCheck.verdict}
+            </p>
+            <ul className="mt-2 list-disc pl-5">
+              {content.factCheck.findings.map((finding) => (
+                <li key={finding.claim}>{finding.claim} — {finding.detail}</li>
+              ))}
+            </ul>
+          </div>
+        )}
         <h3 className="font-serif text-xl">Pictures for the editor</h3>
         <ul className="list-disc pl-5">
           {(content.visualNotes ?? []).map((note) => (

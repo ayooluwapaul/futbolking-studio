@@ -110,6 +110,96 @@ export async function assembleVideo(options: {
   await exec("ffmpeg", args);
 }
 
+export async function stitchProgramme(options: {
+  frames: { png: string; seconds: number }[];
+  clips: { file: string; seconds: number }[];
+  audio: string;
+  output: string;
+  maxSeconds?: number;
+  bed?: string;
+}) {
+  const dir = path.dirname(options.output);
+  ensureDir(dir);
+  const segments: string[] = [];
+  let budget = options.maxSeconds ?? 90;
+  let clipIndex = 0;
+  for (const [index, frame] of options.frames.entries()) {
+    if (budget < 0.4) break;
+    const seconds = Math.min(frame.seconds, budget);
+    budget -= seconds;
+    const segment = path.join(dir, `card-${index + 1}.mp4`);
+    await exec("ffmpeg", [
+      "-y",
+      "-loop",
+      "1",
+      "-i",
+      frame.png,
+      "-t",
+      seconds.toFixed(3),
+      "-vf",
+      "scale=1920:1080,format=yuv420p",
+      "-r",
+      "12",
+      "-c:v",
+      "libx264",
+      "-an",
+      segment,
+    ]);
+    segments.push(segment);
+    const clip = options.clips[clipIndex];
+    if (clip && budget > 1) {
+      const take = Math.min(clip.seconds, budget);
+      budget -= take;
+      const clipSegment = path.join(dir, `clip-${clipIndex + 1}.mp4`);
+      await exec("ffmpeg", [
+        "-y",
+        "-i",
+        clip.file,
+        "-t",
+        take.toFixed(3),
+        "-vf",
+        "scale=1920:1080,format=yuv420p",
+        "-r",
+        "12",
+        "-c:v",
+        "libx264",
+        "-an",
+        clipSegment,
+      ]);
+      segments.push(clipSegment);
+      clipIndex += 1;
+    }
+  }
+  if (!segments.length) throw new Error("No picture to assemble.");
+  const list = path.join(dir, "segments.txt");
+  writeFileSync(list, segments.map((file) => `file '${file.replace(/'/g, "'\\''")}'`).join("\n"));
+  const joined = path.join(dir, "picture.mp4");
+  await exec("ffmpeg", ["-y", "-f", "concat", "-safe", "0", "-i", list, "-c", "copy", joined]);
+  const args = ["-y", "-i", joined, "-i", options.audio];
+  if (options.bed) args.push("-i", options.bed);
+  args.push(
+    "-t",
+    String(Math.max(1, options.maxSeconds ?? 90)),
+    "-filter_complex",
+    options.bed ? "[1:a][2:a]amix=inputs=2:duration=first:weights='1 0.12'[a]" : "[1:a]anull[a]",
+    "-map",
+    "0:v",
+    "-map",
+    "[a]",
+    "-c:v",
+    "libx264",
+    "-pix_fmt",
+    "yuv420p",
+    "-c:a",
+    "aac",
+    "-b:a",
+    "128k",
+    "-shortest",
+    options.output,
+  );
+  await exec("ffmpeg", args);
+}
+
 export async function writeOriginalBed(file: string, seconds: number) {
   await exec("ffmpeg", [
     "-y",

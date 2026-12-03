@@ -4,17 +4,17 @@ Mock mode does the whole path with no keys. "Automatic" here means the studio wi
 
 | Deliverable | Automatic in mock mode | Needs a paid tool for the quality version | Needs a person |
 | --- | --- | --- | --- |
-| Topic research and the viral read | Yes. The Salah demo is from the studio library and is labelled as such. A custom brief is labelled unverified | Live web search (Tavily) and Claude Opus, if you want a fresh briefing | You choose the topic. You check every date |
-| 12–15 minute script with sources | Yes, for the demo story. Custom briefs are a workshop draft in the house shape | Opus, if you want the model to write a new story rather than the house draft | You approve the words. You do not let a quotation through unless a source carries it |
+| Topic research and the viral read | Yes. The Salah demo is from the studio library and is labelled as such. A custom brief is labelled unverified | Exa (or Tavily) plus Claude Fable 5.2 | You choose the topic. You check every date |
+| 12–15 minute script with sources | Yes, for the demo story. Custom briefs are a workshop draft in the house shape | Claude Fable 5.2, then Gemini 4 Neon as a critic that did not write it | You approve the words. A failed critic check is a fail, not a quiet pass |
 | Voice-over | Yes. Local British voice, paced at 165–180 wpm | ElevenLabs, stock voice only. Do not clone a broadcaster | You listen. You send it back if it rushes or sounds wrong |
-| Storyboard | Yes | No | You accept which shots would need a licence |
-| Illustrated opening | Yes. ffmpeg, 1080p, original graphics, about 90 seconds, an original tone under the voice, full narration as a separate WAV | No | You watch it. A commercial score is yours to license |
+| Storyboard | Yes | Claude Fable 5.2, from the editor brief. It still cannot clear a clip | You accept which shots would need a licence |
+| Illustrated opening | Yes. ffmpeg, 1080p, original graphics, about 90 seconds, an original tone under the voice, full narration as a separate WAV | Grok Imagine Video 1.5, two clips of six seconds, only when `XAI_API_KEY` is set and the job is live and full. The clips are illustrations. They are not match footage | You watch it. A commercial score is yours to license |
 | Match footage edit | No | No tool in this studio. Paying an editing API does not create a licence | You supply pictures you have the right to use, or you publish the illustrated film instead |
-| Thumbnail concepts and finals | Yes. Original posters, one figure, two or three words | A premium stills model. The prompt forbids a photoreal likeness and forbids crests | You pick a favourite. You may later swap in a photograph you have licensed. The studio will not scrape one |
-| Titles, description, tags, chapters | Yes | Opus, on a live job | You read the recommended title. Names and spelling are checked, and you still own the click |
+| Thumbnail concepts and finals | Yes. Original posters, one figure, two or three words | Claude Fable 5.2 for the words, GPT Image 2.6 Sunburst for the picture. The prompt forbids a photoreal likeness and forbids crests | You pick a favourite. You may later swap in a photograph you have licensed. The studio will not scrape one |
+| Titles, description, tags, chapters | Yes | Claude Fable 5.2. The licensing lines are put back to "not cleared" after the model replies | You read the recommended title. Names and spelling are checked, and you still own the click |
 | Publishing plan | Yes, as notes | No | You post it, or you do not |
 | Rights and licensing report | Yes. It will say the footage is not cleared | No | You are the only one who can truthfully say a clip is licensed |
-| QA | Yes, local rules from the channel audit | No | A failed check needs a send-back or a written override |
+| QA | Yes, local rules from the channel audit. The script critic is a separate pass and has already stopped at the script gate | No further model | A failed check needs a send-back or a written override |
 | Final package | Yes, a zip | No | You tick that you will publish it yourself, and you download it |
 | Upload to YouTube | Never | There is no button | If it goes up, you put it up, in YouTube Studio |
 
