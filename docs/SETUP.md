@@ -2,6 +2,20 @@
 
 This is the long way round, written for someone who does not spend their day in a terminal. If the short way works, you only need the first section.
 
+## On a Mac, from nothing
+
+These are the only commands. They assume the project is on GitHub at `https://github.com/ayooluwapaul/futbolking-studio.git` and that Node.js 22 is installed from [https://nodejs.org](https://nodejs.org).
+
+```bash
+xcode-select --install
+brew install ffmpeg espeak-ng
+git clone https://github.com/ayooluwapaul/futbolking-studio.git
+cd futbolking-studio
+./studio.sh
+```
+
+Leave the window open and go to [http://127.0.0.1:4317](http://127.0.0.1:4317). If `brew` is not installed, install it from [https://brew.sh](https://brew.sh) first. `zip` is already on a Mac.
+
 ## 1. Start it on your computer
 
 You need three things installed.

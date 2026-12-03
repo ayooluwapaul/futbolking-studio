@@ -59,6 +59,7 @@ export async function assembleVideo(options: {
   audio: string;
   output: string;
   maxSeconds?: number;
+  bed?: string;
 }) {
   const dir = path.dirname(options.output);
   ensureDir(dir);
@@ -77,18 +78,20 @@ export async function assembleVideo(options: {
   }
   lines.push(`file '${frames[frames.length - 1]!.png.replace(/'/g, "'\\''")}'`);
   writeFileSync(list, lines.join("\n"));
-  await exec("ffmpeg", [
-    "-y",
-    "-f",
-    "concat",
-    "-safe",
-    "0",
-    "-i",
-    list,
-    "-i",
-    options.audio,
+  const duration = String(Math.max(1, options.maxSeconds ?? frames.reduce((sum, frame) => sum + frame.seconds, 0)));
+  const args = ["-y", "-f", "concat", "-safe", "0", "-i", list, "-i", options.audio];
+  if (options.bed) args.push("-i", options.bed);
+  args.push(
     "-t",
-    String(Math.max(1, (options.maxSeconds ?? frames.reduce((sum, frame) => sum + frame.seconds, 0)))),
+    duration,
+    "-filter_complex",
+    options.bed
+      ? "[0:v]scale=1920:1080:flags=neighbor[v];[1:a][2:a]amix=inputs=2:duration=first:weights='1 0.12'[a]"
+      : "[0:v]scale=1920:1080:flags=neighbor[v];[1:a]anull[a]",
+    "-map",
+    "[v]",
+    "-map",
+    "[a]",
     "-c:v",
     "libx264",
     "-tune",
@@ -103,6 +106,26 @@ export async function assembleVideo(options: {
     "128k",
     "-shortest",
     options.output,
+  );
+  await exec("ffmpeg", args);
+}
+
+export async function writeOriginalBed(file: string, seconds: number) {
+  await exec("ffmpeg", [
+    "-y",
+    "-f",
+    "lavfi",
+    "-i",
+    `sine=frequency=110:duration=${Math.max(1, Math.round(seconds))}`,
+    "-f",
+    "lavfi",
+    "-i",
+    `sine=frequency=165:duration=${Math.max(1, Math.round(seconds))}`,
+    "-filter_complex",
+    "amix=inputs=2:duration=first,volume=0.2",
+    "-c:a",
+    "pcm_s16le",
+    file,
   ]);
 }
 

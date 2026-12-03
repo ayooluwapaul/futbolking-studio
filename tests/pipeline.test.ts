@@ -44,9 +44,9 @@ const ORDER: { stage: StageKey; extra?: Record<string, unknown> }[] = [
   { stage: "audio" },
   { stage: "storyboard" },
   { stage: "thumbnail_concepts", extra: { favouriteConceptId: "concepts-1" } },
-  { stage: "metadata" },
   { stage: "video" },
   { stage: "thumbnail" },
+  { stage: "metadata" },
   { stage: "qa" },
   { stage: "package", extra: { packageAck: true } },
 ];

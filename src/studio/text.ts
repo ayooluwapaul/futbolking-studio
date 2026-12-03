@@ -99,6 +99,28 @@ export function jobCode(): string {
 
 const CLICKBAIT = [/you won.?t believe/i, /shocking/i, /gone wrong/i, /must watch/i, /\bexposed\b/i];
 
+const PRONUNCIATION: [string, string][] = [
+  ["Mohamed Salah", "Mo-ham-med Sa-lah"],
+  ["Jürgen Klopp", "Yur-gen Klopp"],
+  ["Fiorentina", "Fee-or-en-tee-na"],
+  ["Basyoun", "Bas-yoon"],
+  ["Gharbia", "Gar-bee-ah"],
+  ["Bernabéu", "Bear-na-bay-oo"],
+  ["Bernabeu", "Bear-na-bay-oo"],
+  ["Stamford Bridge", "Stam-ford Bridge"],
+];
+
+export function pronounce(text: string): { spoken: string; guide: { written: string; spoken: string }[] } {
+  let spoken = text;
+  const guide: { written: string; spoken: string }[] = [];
+  for (const [written, phonetic] of PRONUNCIATION) {
+    if (!spoken.includes(written)) continue;
+    spoken = spoken.split(written).join(phonetic);
+    guide.push({ written, spoken: phonetic });
+  }
+  return { spoken, guide };
+}
+
 export function isClickbait(title: string): boolean {
   return CLICKBAIT.some((pattern) => pattern.test(title));
 }

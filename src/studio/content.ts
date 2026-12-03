@@ -194,7 +194,7 @@ Check the fee. Check the appearance count. Check the spelling of his name, which
 
 const EXTRA = `One more pass over the facts, because a long film is not an excuse for a loose one. Liverpool's first interest belongs to January 2014, while Salah was still a Basel player and the Premier League was only a rumour he was about to join. Chelsea's completion of the signing on 26 January closed that door. The door back opened, on paper, on 22 June 2017, when Roma told their own supporters that Liverpool had agreed a fee. Between those two dates he was a Chelsea player who hardly played, a Fiorentina loanee who did, and a Roma forward who made himself unignorable. That is the whole middle of the movie. Resist the urge to fill it with other people's opinions from a Saturday night studio. The pictures, when you have the right to them, should be his. The words should be ours, and they should be slow enough to trust.`;
 
-export function demoResearch(modeNote: string): ResearchContent {
+export function demoResearch(modeNote: string, channelLessons: string[] = []): ResearchContent {
   return {
     summary:
       "Liverpool reported an interest in Mohamed Salah in January 2014 and did not sign him. Chelsea did, on 26 January 2014, for a fee widely put at about £11 million. He made 19 appearances and scored twice, went on loan to Fiorentina and then Roma, and on 22 June 2017 Roma announced an agreement with Liverpool: €42 million up front, with up to €8 million in clauses. The first league season at Anfield brought 32 Premier League goals. That is one story. It is the shape of the channel's two films that actually travelled.",
@@ -227,6 +227,7 @@ export function demoResearch(modeNote: string): ResearchContent {
       "Do not mention his club in the week of publication unless you have checked it that week. This film is about 2014 to 2017.",
     ],
     modeNote,
+    channelLessons,
   };
 }
 
@@ -271,6 +272,13 @@ export function buildScript(topic: TopicCandidate, feedback?: string | null, reg
     quotePolicy: "No invented quotations. Dramatised feeling is allowed. Attributed speech is not, unless a source carries the words.",
     sources: SOURCES,
     verifyBeforePublish: demoResearch("").verifyBeforePublish,
+    visualNotes: [
+      "Cold open on the week the signing went the other way. One figure. No quotation on screen.",
+      "Hold the middle of the film on the spell when he was not picked. Do not cover the pause with a highlight.",
+      "Use type for dates and fees. Use archive pictures only where the rights column says the owner has a licence.",
+      "End on the return, not on a list of later trophies.",
+    ],
+    handover: "Editor follows the visual notes. Voice stays at the house pace. Thumbnails stay one subject and two or three words.",
   };
 }
 
@@ -308,7 +316,10 @@ export function buildStoryboard(script: ScriptContent): StoryboardContent {
       "A picture lock for an illustrated film, plus a list of shots that would need a licence if you later cut real footage. The preview contains only original graphics.",
     shots,
     footageNote:
-      "Licensed football footage is the owner's problem, not the model's. This storyboard marks every archive shot as uncleared. The assembled preview does not use them.",
+      "Licensed football footage is the owner's problem, not the model's. This storyboard marks every archive shot as uncleared. The assembled preview does not use them. Royalty-free libraries do not clear Premier League, Serie A or Champions League pictures.",
+    soundtrack:
+      "Under the voice, the preview uses a quiet original tone written in the studio. It is not a sports-library track and it is not a broadcast theme. A cinematic score, if you want one, is a licence you buy and drop in yourself.",
+    handover: script.handover,
   };
 }
 
@@ -321,6 +332,9 @@ export function thumbnailDirection(topic: TopicCandidate, phase: "concepts" | "f
       "One illustrated figure. Two or three words. No red multi-face template, no crests, no photoreal likeness of the player. The owner may later swap in a photograph they have the right to use.",
     likenessNote:
       "Original illustration. It is not a portrait of Mohamed Salah and must not be presented as a photograph of him.",
+    nicheNote:
+      "Football thumbnails that win for a small channel are usually one face and two or three words. FutbolKing's own hits followed that. The later red multi-face template did not. These variants keep one subject, large type that still reads on a phone, and no crest. Curiosity comes from the words, not from a misleading claim.",
+    handover: "Finals follow the concept you favour. Same single subject. Do not add a second face to make it louder.",
     variants: sets.map((words, index) => ({
       id: `${phase}-${index + 1}`,
       label: phase === "concepts" ? `Concept ${index + 1}` : `Final ${index + 1}`,
@@ -408,7 +422,7 @@ export function buildMetadata(script: ScriptContent, topic: TopicCandidate): Met
       script: "Original narration commissioned for FutbolKing. Sources listed. No quotations invented for real people.",
       voice: "Original voice-over. In mock mode it is a local British voice, not a clone of a broadcaster. In live mode it is an ElevenLabs stock voice, inspired by documentary delivery and not a copy of a named commentator.",
       broadcastAudio: false,
-      music: "None in the preview. If you add music, it has to be licensed or original. This package does not include a track.",
+      music: "The picture cut has a quiet original tone under the voice, composed for this studio. It is not a library track. Anything more musical has to be licensed by you.",
       thumbnails: "Original illustrations with one figure and two or three words. No league marks, no club crests, no photoreal face.",
       footageCleared: false,
       footage:

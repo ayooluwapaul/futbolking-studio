@@ -25,9 +25,10 @@ One job id. Stages run in this order. After the script is approved, four stages 
 research → topic → script
                       ├─ audio ─────────────┐
                       ├─ storyboard ────────┼→ video ─┐
-                      ├─ thumbnail concepts ┼→ thumbnail ─┼→ qa → package
-                      └─ metadata ──────────┘            ┘
+                      └─ thumbnail concepts ┼→ thumbnail ┴→ metadata → qa → package
 ```
+
+Metadata waits until the picture and the thumbnails are approved, so the titles describe the film you actually have.
 
 | Stage | Desk | What it makes |
 | --- | --- | --- |
@@ -51,7 +52,7 @@ All of these sit behind adapters in `src/studio/providers.ts` and `src/studio/me
 | --- | --- | --- | --- |
 | Scriptwriter | Claude Opus 5.5 (`claude-opus-5-5`) | A researched Salah film, or a clearly labelled draft from your brief | `ANTHROPIC_API_KEY`, or `LLM_BASE_URL` for any OpenAI-compatible server, including a local one |
 | Research search | Tavily, optional | The studio library. The briefing says it did not search the web | `TAVILY_API_KEY` |
-| Voice-over | ElevenLabs quality model at $0.08 / 1,000 characters. Stock voice id `onwK4e9ZLuTAKqWW03F9` (Daniel, a stock British voice) unless you set another stock voice | `espeak-ng` voice `en-gb-x-rp`, pitch lowered. It is a local voice, not a clone of a broadcaster | `ELEVENLABS_API_KEY`, `ELEVENLABS_VOICE_ID`, `ELEVENLABS_MODEL` |
+| Voice-over | ElevenLabs quality model at $0.08 / 1,000 characters. Stock voice id `onwK4e9ZLuTAKqWW03F9` (Daniel) unless you set another stock voice. The reference is Jon Champion and Jim Beglin: pace and warmth, not a clone | `espeak-ng` voice `en-gb-x-rp`, pitch lowered, with a pronunciation guide for names. Not a clone | `ELEVENLABS_API_KEY`, `ELEVENLABS_VOICE_ID`, `ELEVENLABS_MODEL` |
 | Thumbnails | A premium stills model, budgeted at $0.08 an image (Flux Pro via fal, or `gpt-image-1`) | An original poster painter. One geometric figure, not a photograph and not a likeness | `FAL_KEY` or `OPENAI_API_KEY` |
 | Picture cut | ffmpeg on the same machine | The same ffmpeg. There is no honest video API for licensed football pictures | none |
 | QA | Local rules | The same rules | none |
