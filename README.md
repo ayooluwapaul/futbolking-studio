@@ -1,6 +1,8 @@
 # FutbolKing Studio
 
-A human-supervised production desk for the YouTube channel [FutbolKing](https://www.youtube.com/@FutbolKing08). One job number carries a film from research to a downloadable package. Four desks work the job: Scriptwriter and Research, Voice-over, Video Editor, and Thumbnail Designer. A person approves every gate. The studio never uploads to YouTube.
+A human-supervised production desk for the YouTube channel [FutbolKing](https://www.youtube.com/@FutbolKing08). One job number carries a film from research to a downloadable package. The desks are Scriptwriter and Research, Voice-over, Video Editor, Clip sourcing, and Thumbnail Designer. A person approves every gate, including each sourced clip. The studio never uploads to YouTube.
+
+Live clip search uses a Pexels key and a Pixabay key. Online clips also need `yt-dlp` on the machine (`brew install yt-dlp` on a Mac). Mock mode uses placeholder clips and no keys.
 
 ## Run it
 

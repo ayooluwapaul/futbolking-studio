@@ -12,6 +12,7 @@ import {
   STAGE_LABEL,
   type AgentId,
   type AudioContent,
+  type ClipsContent,
   type DeliverableVersion,
   type JobState,
   type MetadataContent,
@@ -240,7 +241,16 @@ export function JobDesk({ id }: { id: string }) {
           {stage.status === "awaiting_approval" && <p className="mt-3 text-sm text-gold">{waitingFor(stage.waitingSince)}</p>}
           <div className="mt-5">
             {version ? (
-              <Preview id={id} selected={selected} version={version} topicId={topicId} setTopicId={setTopicId} setFavouriteId={setFavouriteId} />
+              <Preview
+                id={id}
+                selected={selected}
+                version={version}
+                topicId={topicId}
+                setTopicId={setTopicId}
+                setFavouriteId={setFavouriteId}
+                canDecide={selected === "clips" && (stage.status === "awaiting_approval" || stage.status === "approved")}
+                onDecideClip={(clipId, clipDecision) => act({ action: "decide_clip", clipId, clipDecision })}
+              />
             ) : (
               <p className="text-muted">Nothing here yet. Earlier gates still have to be approved.</p>
             )}
@@ -385,6 +395,8 @@ function Preview({
   topicId,
   setTopicId,
   setFavouriteId,
+  canDecide,
+  onDecideClip,
 }: {
   id: string;
   selected: StageKey;
@@ -392,6 +404,8 @@ function Preview({
   topicId: string;
   setTopicId: (value: string) => void;
   setFavouriteId: (value: string) => void;
+  canDecide: boolean;
+  onDecideClip: (clipId: string, clipDecision: "approve" | "reject") => void;
 }) {
   const asset = (kind: string) => version.assets.find((item) => item.kind === kind);
   if (selected === "research") {
@@ -548,6 +562,52 @@ function Preview({
             </tbody>
           </table>
         </div>
+      </div>
+    );
+  }
+  if (selected === "clips") {
+    const content = version.content as ClipsContent;
+    return (
+      <div className="space-y-4 text-sm">
+        <p>{content.note}</p>
+        <p className="text-muted">
+          Trim {content.trim.minSeconds}–{content.trim.maxSeconds} seconds. Source audio is muted. Only clips you approve are cut into the film.
+        </p>
+        <div className="grid gap-4">
+          {content.clips.map((clip) => (
+            <article key={clip.id} className="rounded-2xl border border-line p-3">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <h3 className="font-serif text-xl">{clip.title}</h3>
+                <span className={clip.risk === "high" ? "text-clay" : clip.risk === "medium" ? "text-gold" : "text-olive"}>
+                  {clip.risk} risk · {clip.decision}
+                </span>
+              </div>
+              <p className="mt-1 text-muted">
+                {clip.durationSeconds}s · {clip.platform} · {clip.uploader} · {clip.licence}
+              </p>
+              <p className="mt-1">{clip.riskReason}</p>
+              <p className="mt-1">
+                <a className="text-gold" href={clip.sourceUrl} target="_blank" rel="noreferrer">
+                  Source
+                </a>
+                <span className="text-muted"> · downloaded {clip.downloadedAt}</span>
+              </p>
+              <video className="mt-3 w-full rounded-xl" controls src={`/api/jobs/${id}/assets/${clip.file}`} preload="metadata" />
+              {canDecide && (
+                <div className="mt-3 flex gap-2">
+                  <Button size="sm" disabled={clip.decision === "approve"} onClick={() => onDecideClip(clip.id, "approve")}>
+                    Approve clip
+                  </Button>
+                  <Button size="sm" variant="danger" disabled={clip.decision === "reject"} onClick={() => onDecideClip(clip.id, "reject")}>
+                    Reject clip
+                  </Button>
+                </div>
+              )}
+            </article>
+          ))}
+        </div>
+        <h3 className="font-serif text-xl">Credits for the description</h3>
+        <pre className="whitespace-pre-wrap rounded-2xl bg-ink p-4 text-paper">{content.credits}</pre>
       </div>
     );
   }

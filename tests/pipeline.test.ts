@@ -43,6 +43,7 @@ const ORDER: { stage: StageKey; extra?: Record<string, unknown> }[] = [
   { stage: "script" },
   { stage: "audio" },
   { stage: "storyboard" },
+  { stage: "clips" },
   { stage: "thumbnail_concepts", extra: { favouriteConceptId: "concepts-1" } },
   { stage: "video" },
   { stage: "thumbnail" },
@@ -55,6 +56,13 @@ async function approveThrough(app: Studio, id: string, until: StageKey) {
   for (const step of ORDER) {
     const state = await untilSettled(app, id);
     expect(state.stages[step.stage].status, step.stage).toBe("awaiting_approval");
+    if (step.stage === "clips") {
+      const version = state.versions.find((item) => item.stage === "clips" && item.version === state.stages.clips.currentVersion);
+      const clips = (version?.content as { clips: { id: string }[] }).clips;
+      for (const clip of clips) {
+        await app.act(id, { action: "decide_clip", stage: "clips", clipId: clip.id, clipDecision: "approve", actor: "Owner" });
+      }
+    }
     await app.act(id, { action: "approve", stage: step.stage, actor: "Owner", ...step.extra });
     if (step.stage === until) return;
   }
@@ -68,7 +76,7 @@ describe("FutbolKing pipeline", () => {
     const done = app.getJob(created.job.id)!;
     expect(done.job.status).toBe("ready");
     expect(done.job.packageAck).toBe(true);
-    expect(done.history.filter((item) => item.action === "approve")).toHaveLength(11);
+    expect(done.history.filter((item) => item.action === "approve")).toHaveLength(12);
     expect(done.history.map((item) => item.action)).not.toContain("publish");
     const script = done.versions.find((item) => item.stage === "script")!.content as ScriptContent;
     expect(script.wordCount).toBeGreaterThan(2060);
@@ -76,7 +84,7 @@ describe("FutbolKing pipeline", () => {
     expect(script.spokenText).not.toMatch(/[“”"]/);
     const zip = done.versions.find((item) => item.stage === "package")!.assets[0]!.path;
     const listing = execFileSync("unzip", ["-l", app.assetPath(done.job.id, zip)!], { encoding: "utf8" });
-    for (const name of ["script.md", "licensing.md", "publishing.md", "README.txt", "qa.json"]) {
+    for (const name of ["script.md", "licensing.md", "publishing.md", "README.txt", "qa.json", "credits.md"]) {
       expect(listing).toContain(name);
     }
     expect(listing).toContain(".wav");

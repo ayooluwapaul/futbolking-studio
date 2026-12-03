@@ -4,6 +4,7 @@ export const STAGE_KEYS = [
   "script",
   "audio",
   "storyboard",
+  "clips",
   "thumbnail_concepts",
   "video",
   "thumbnail",
@@ -20,8 +21,9 @@ export const STAGE_DEPS: Record<StageKey, StageKey[]> = {
   script: ["topic"],
   audio: ["script"],
   storyboard: ["script"],
+  clips: ["storyboard"],
   thumbnail_concepts: ["script"],
-  video: ["audio", "storyboard"],
+  video: ["audio", "clips"],
   thumbnail: ["thumbnail_concepts"],
   metadata: ["video", "thumbnail"],
   qa: ["script", "audio", "storyboard", "video", "thumbnail", "metadata"],
@@ -36,6 +38,7 @@ export const STAGE_AGENT: Record<StageKey, AgentId> = {
   script: "scriptwriter",
   audio: "voice",
   storyboard: "editor",
+  clips: "editor",
   thumbnail_concepts: "thumbnail",
   metadata: "scriptwriter",
   video: "editor",
@@ -50,6 +53,7 @@ export const STAGE_LABEL: Record<StageKey, string> = {
   script: "Script",
   audio: "Audio",
   storyboard: "Storyboard",
+  clips: "Clips",
   thumbnail_concepts: "Thumbnail concepts",
   metadata: "Metadata",
   video: "Video",
@@ -186,6 +190,34 @@ export type Shot = {
   rightsNote: string;
 };
 
+export type ClipRisk = "low" | "medium" | "high";
+export type ClipDecision = "undecided" | "approve" | "reject";
+
+export type SourcedClip = {
+  id: string;
+  beat: string;
+  query: string;
+  file: string;
+  sourceUrl: string;
+  uploader: string;
+  platform: string;
+  licence: string;
+  downloadedAt: string;
+  durationSeconds: number;
+  sourceAudio: "muted";
+  risk: ClipRisk;
+  riskReason: string;
+  decision: ClipDecision;
+  title: string;
+};
+
+export type ClipsContent = {
+  clips: SourcedClip[];
+  credits: string;
+  trim: { minSeconds: number; maxSeconds: number };
+  note: string;
+};
+
 export type StoryboardContent = {
   summary: string;
   shots: Shot[];
@@ -252,6 +284,7 @@ export type VideoContent = {
   edlFile: string;
   footageCleared: false;
   illustrativeClips?: { file: string; seconds: number; model: string }[];
+  sourcedClips?: { id: string; file: string; risk: ClipRisk; sourceUrl: string }[];
 };
 
 export type QaCheck = {
@@ -286,6 +319,7 @@ export type Deliverable =
   | ScriptContent
   | AudioContent
   | StoryboardContent
+  | ClipsContent
   | ThumbnailContent
   | MetadataContent
   | VideoContent
@@ -327,6 +361,32 @@ export type StageState = {
   queuedSource: VersionSource | null;
   queuedFeedback: string | null;
 };
+
+export function blankStage(key: StageKey): StageState {
+  return {
+    key,
+    status: "pending",
+    currentVersion: null,
+    approvedVersion: null,
+    waitingSince: null,
+    startedAt: null,
+    finishedAt: null,
+    approvedAt: null,
+    error: null,
+    detail: null,
+    invalidatedBy: null,
+    held: false,
+    queuedSource: null,
+    queuedFeedback: null,
+  };
+}
+
+export function ensureStages(state: JobState): JobState {
+  for (const key of STAGE_KEYS) {
+    if (!state.stages[key]) state.stages[key] = blankStage(key);
+  }
+  return state;
+}
 
 export type HistoryEntry = {
   id: string;
@@ -410,7 +470,8 @@ export type ActionName =
   | "resume"
   | "cancel"
   | "restart"
-  | "retry";
+  | "retry"
+  | "decide_clip";
 
 export type ActionInput = {
   action: ActionName;
@@ -423,6 +484,8 @@ export type ActionInput = {
   packageAck?: boolean;
   favouriteConceptId?: string;
   actor?: string;
+  clipId?: string;
+  clipDecision?: "approve" | "reject";
 };
 
 export class StudioError extends Error {

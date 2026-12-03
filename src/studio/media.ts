@@ -200,6 +200,44 @@ export async function stitchProgramme(options: {
   await exec("ffmpeg", args);
 }
 
+export async function writePlaceholderClip(file: string, seconds: number) {
+  await exec("ffmpeg", [
+    "-y",
+    "-f",
+    "lavfi",
+    "-i",
+    `color=c=0x1c140c:s=640x360:d=${Math.max(3, Math.min(8, seconds))}`,
+    "-an",
+    "-c:v",
+    "libx264",
+    "-pix_fmt",
+    "yuv420p",
+    "-r",
+    "12",
+    file,
+  ]);
+}
+
+export async function trimMutedClip(input: string, output: string, seconds: number) {
+  await exec("ffmpeg", [
+    "-y",
+    "-i",
+    input,
+    "-t",
+    String(Math.max(0.5, seconds)),
+    "-an",
+    "-vf",
+    "scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2",
+    "-c:v",
+    "libx264",
+    "-pix_fmt",
+    "yuv420p",
+    "-r",
+    "24",
+    output,
+  ]);
+}
+
 export async function writeOriginalBed(file: string, seconds: number) {
   await exec("ffmpeg", [
     "-y",

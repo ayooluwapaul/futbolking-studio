@@ -5,6 +5,7 @@ const DEFAULTS = {
   script: "claude-fable-5-2",
   factcheck: "gemini-4-neon",
   storyboard: "claude-fable-5-2",
+  clips: "claude-fable-5-2",
   thumbnail: "claude-fable-5-2",
   metadata: "claude-fable-5-2",
 } as const;
@@ -14,6 +15,7 @@ const ENV: Record<keyof typeof DEFAULTS, string> = {
   script: "STUDIO_SCRIPT_MODEL",
   factcheck: "STUDIO_FACTCHECK_MODEL",
   storyboard: "STUDIO_STORYBOARD_MODEL",
+  clips: "STUDIO_CLIPS_MODEL",
   thumbnail: "STUDIO_THUMBNAIL_MODEL",
   metadata: "STUDIO_METADATA_MODEL",
 };

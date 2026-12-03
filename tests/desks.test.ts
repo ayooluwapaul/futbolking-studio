@@ -6,7 +6,7 @@ import { buildStoryboard, buildScript } from "../src/studio/content";
 
 describe("desk skills and model defaults", () => {
   it("loads a house brief for every desk", () => {
-    for (const name of ["research", "script", "factcheck", "voice", "storyboard", "thumbnail", "metadata", "editor", "qa"]) {
+    for (const name of ["research", "script", "factcheck", "voice", "storyboard", "clips", "thumbnail", "metadata", "editor", "qa"]) {
       const text = loadSkill(name);
       expect(text.length).toBeGreaterThan(200);
       expect(text.toLowerCase()).not.toContain("co-authored-by");
@@ -24,6 +24,7 @@ describe("desk skills and model defaults", () => {
     expect(deskModel("script")).toBe("claude-fable-5-2");
     expect(deskModel("factcheck")).toBe("gemini-4-neon");
     expect(deskModel("storyboard")).toBe("claude-fable-5-2");
+    expect(deskModel("clips")).toBe("claude-fable-5-2");
     expect(deskModel("metadata")).toBe("claude-fable-5-2");
     expect(imageModel()).toBe("gpt-image-2.6-sunburst");
     expect(voiceModel()).toBe("eleven_v4");
