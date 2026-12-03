@@ -13,7 +13,7 @@ import {
   thumbnailDirection,
   topicById,
 } from "./content";
-import { assembleVideo, ensureDir, estimateChars, measuredWpm, speakWithEspeak, wavDuration, writeToneWav } from "./media";
+import { assembleVideo, ensureDir, estimateChars, measuredWpm, speakWithEspeak, wavDuration, writeOriginalBed, writeToneWav } from "./media";
 import { ancestors, dependents } from "./pipeline";
 import { renderCard, renderPoster } from "./poster";
 import {
@@ -68,6 +68,7 @@ import {
   makeId,
   nowIso,
   programmeSeconds,
+  pronounce,
   sha256,
   stripForSpeech,
   toVtt,
@@ -147,7 +148,7 @@ export function openStudio(options: StudioOptions) {
     const results = await Promise.all(
       runnable.map(async (key) => {
         try {
-          const pieces = await runStage(snapshot, key, config, dataDir);
+          const pieces = await runStage(snapshot, key, config, dataDir, store.listLessons().map((lesson) => lesson.note));
           return { key, pieces };
         } catch (error) {
           return { key, error: error instanceof Error ? error.message : String(error) };
@@ -258,6 +259,22 @@ export function openStudio(options: StudioOptions) {
         return null;
       }
       return abs;
+    },
+    lessons() {
+      return store.listLessons();
+    },
+    recordLesson(input: { jobId?: string; note: string; views?: number | null }) {
+      const note = input.note.trim();
+      if (note.length < 8) throw new StudioError(400, "Write what the next film should learn. A few words are enough.");
+      if (input.jobId && !store.load(input.jobId)) throw new StudioError(404, "That production does not exist.");
+      store.addLesson({
+        id: makeId("lesson"),
+        jobId: input.jobId ?? null,
+        note,
+        views: input.views ?? null,
+        createdAt: nowIso(),
+      });
+      return store.listLessons();
     },
     markRead(jobId?: string) {
       const jobs = jobId ? [must(jobId)] : store.list();
@@ -570,11 +587,11 @@ function commitPiece(state: JobState, key: StageKey, piece: ProducedPiece) {
   pushNote(state, key, `${STAGE_LABEL[key]} is ready for approval (version ${version}).${suffix} Nothing proceeds until you decide.`);
 }
 
-async function runStage(state: JobState, key: StageKey, base: ProviderConfig, dataDir: string): Promise<ProducedPiece[]> {
+async function runStage(state: JobState, key: StageKey, base: ProviderConfig, dataDir: string, lessons: string[] = []): Promise<ProducedPiece[]> {
   const config: ProviderConfig = { ...base, mode: state.job.mode, faults: base.faults };
   const source = state.stages[key].queuedSource ?? "initial";
   const feedback = state.stages[key].queuedFeedback;
-  if (key === "research") return [await produceResearch(state, config, source, feedback)];
+  if (key === "research") return [await produceResearch(state, config, source, feedback, lessons)];
   if (key === "topic") return [produceTopic(state)];
   if (key === "script") return produceScript(state, config, source, feedback);
   if (key === "audio") return produceAudio(state, config, dataDir, source, feedback);
@@ -589,9 +606,9 @@ async function runStage(state: JobState, key: StageKey, base: ProviderConfig, da
   throw new Error(`Unknown stage ${key}`);
 }
 
-async function produceResearch(state: JobState, config: ProviderConfig, source: VersionSource, feedback: string | null): Promise<ProducedPiece> {
+async function produceResearch(state: JobState, config: ProviderConfig, source: VersionSource, feedback: string | null, lessons: string[]): Promise<ProducedPiece> {
   const call = await withRetry(config, "Research", async () => {
-    if (config.mode === "mock") return { content: researchFor(state, feedback), usage: mockLlmUsage(source === "initial" ? "research" : "script-revision") };
+    if (config.mode === "mock") return { content: researchFor(state, feedback, lessons), usage: mockLlmUsage(source === "initial" ? "research" : "script-revision") };
     const web = await searchWeb(config, state.job.brief);
     const result = await completeText(
       config,
@@ -612,8 +629,9 @@ async function produceResearch(state: JobState, config: ProviderConfig, source: 
   };
 }
 
-function researchFor(state: JobState, feedback: string | null): ResearchContent {
-  const pack = state.job.demo || /salah/i.test(state.job.brief) ? demoResearch(MOCK_NOTE) : composeCustomResearch(state.job.brief);
+function researchFor(state: JobState, feedback: string | null, lessons: string[] = []): ResearchContent {
+  const pack = state.job.demo || /salah/i.test(state.job.brief) ? demoResearch(MOCK_NOTE, lessons) : composeCustomResearch(state.job.brief);
+  pack.channelLessons = lessons;
   if (feedback?.trim()) {
     pack.summary = `${pack.summary}\n\nRevision note from the owner: ${feedback.trim()}`;
   }
@@ -691,6 +709,7 @@ async function produceAudio(
 ): Promise<ProducedPiece[]> {
   const script = approved<ScriptContent>(state, "script");
   const spoken = stripForSpeech(script.spokenText);
+  const voiced = pronounce(spoken);
   const dir = path.join(dataDir, "jobs", state.job.id, "audio");
   ensureDir(dir);
   const version = (state.stages.audio.currentVersion ?? 0) + 1;
@@ -698,24 +717,25 @@ async function produceAudio(
   const file = path.join(dataDir, "jobs", state.job.id, relative);
   let spokenWpm = TARGET_WPM;
   let fileSeconds = programmeSeconds(countWords(spoken), TARGET_WPM);
-  let voiceLabel = "espeak-ng en-GB received pronunciation, pitch lowered, not a cloned broadcaster";
+  let voiceLabel = "Local British voice, received pronunciation, pitch lowered. Inspired by Jon Champion and Jim Beglin. Not a clone of either.";
+  const paceNote = /slower|too fast|rush/i.test(feedback ?? "") ? 148 : /faster|quicker|pick up/i.test(feedback ?? "") ? 176 : 162;
   if (state.job.media === "fast") {
     writeToneWav(file, 1.2);
     fileSeconds = wavDuration(file);
   } else if (state.job.mode === "live" && process.env.ELEVENLABS_API_KEY) {
-    await elevenLabsToFile(config, spoken, file);
-    voiceLabel = "ElevenLabs stock voice. Documentary delivery. Not a clone of a named broadcaster.";
+    await elevenLabsToFile(config, voiced.spoken, file);
+    voiceLabel = "ElevenLabs stock British voice. Inspired by Jon Champion and Jim Beglin. Not a clone of either.";
     fileSeconds = wavDuration(file);
     spokenWpm = measuredWpm(countWords(spoken), fileSeconds);
   } else if (state.job.mode === "live") {
     throw new Error("Live voice needs ELEVENLABS_API_KEY, or switch this job to mock mode for the local British voice.");
   } else {
-    let speed = 162;
-    fileSeconds = await speakWithEspeak(spoken, file, speed);
+    let speed = paceNote;
+    fileSeconds = await speakWithEspeak(voiced.spoken, file, speed);
     spokenWpm = measuredWpm(countWords(spoken), fileSeconds);
     if (spokenWpm < 165 || spokenWpm > 180) {
       speed = Math.round(speed * (TARGET_WPM / spokenWpm));
-      fileSeconds = await speakWithEspeak(spoken, file, speed);
+      fileSeconds = await speakWithEspeak(voiced.spoken, file, speed);
       spokenWpm = measuredWpm(countWords(spoken), fileSeconds);
     }
   }
@@ -728,10 +748,12 @@ async function produceAudio(
     mediaMode: state.job.media,
     voiceLabel,
     voiceNote: feedback?.trim()
-      ? `Revision note: ${feedback.trim()}`
-      : "Pace is aimed at 165 to 180 words a minute. The narration is original. There is no television audio under it.",
+      ? `Revision note, applied to the pace where it asked for slower or faster: ${feedback.trim()}`
+      : "Pace is aimed at 165 to 180 words a minute, with room for the pauses. The narration is original. There is no television audio under it.",
     broadcastAudio: false,
     sampleRate: 22050,
+    inspiration: "Deep British documentary delivery in the tradition of Jon Champion and Jim Beglin. Their names are a reference for pace and warmth, not a voice to copy.",
+    pronunciations: voiced.guide,
   };
   const bytes = statSync(file).size;
   const usage = state.job.mode === "live" && process.env.ELEVENLABS_API_KEY ? mockVoiceUsage(estimateChars(spoken)) : mockVoiceUsage(estimateChars(spoken));
@@ -864,19 +886,25 @@ async function produceVideo(state: JobState, dataDir: string, source: VersionSou
   writeFileSync(path.join(root, relativeVtt), toVtt(script.spokenText, audio.spokenWpm || TARGET_WPM));
   writeFileSync(
     path.join(root, relativeEdl),
-    JSON.stringify({ shots: board.shots, note: board.footageNote, feedback: feedback ?? null }, null, 2),
+    JSON.stringify({ shots: board.shots, note: board.footageNote, soundtrack: board.soundtrack, feedback: feedback ?? null }, null, 2),
   );
+  let bed: string | undefined;
+  if (state.job.media === "full") {
+    bed = path.join(root, `video/bed-v${version}.wav`);
+    await writeOriginalBed(bed, pictureSeconds);
+  }
   await assembleVideo({
     frames: frames.map((png) => ({ png, seconds: state.job.media === "fast" ? 0.4 : each })),
     audio: path.join(root, audioAsset.path),
     output: path.join(root, relativeVideo),
     maxSeconds: pictureSeconds,
+    bed,
   });
   const content: VideoContent = {
     previewNote:
       state.job.media === "fast"
-        ? "Short test picture. The studio build renders a 90-second illustrated opening. The WAV is the full narration."
-        : "A 90-second illustrated opening, played against the start of the narration. The WAV in this package is the full 12 to 15 minute voice-over. Original graphics only. Match footage is not in this file.",
+        ? "Short test picture at 1080p. The studio build renders a 90-second illustrated opening with an original tone under the voice. The WAV is the full narration."
+        : "A 1080p illustrated opening of about 90 seconds, with an original tone under the voice. The WAV is the full narration. Match footage is not in this file. A commercial soundtrack is not included.",
     illustratedFilm: true,
     programmeSeconds: programme,
     fileSeconds: pictureSeconds,
@@ -1022,7 +1050,11 @@ async function elevenLabsToFile(config: ProviderConfig, text: string, file: stri
         "content-type": "application/json",
         accept: "audio/mpeg",
       },
-      body: JSON.stringify({ text: chunk, model_id: model }),
+      body: JSON.stringify({
+        text: chunk,
+        model_id: model,
+        voice_settings: { stability: 0.4, similarity_boost: 0.75, style: 0.35, use_speaker_boost: true },
+      }),
     });
     if (!response.ok) throw new Error(`ElevenLabs returned ${response.status}.`);
     buffers.push(Buffer.from(await response.arrayBuffer()));
@@ -1187,6 +1219,7 @@ function normaliseResearch(text: string, state: JobState): ResearchContent {
     sources: parsed.sources ?? [],
     verifyBeforePublish: parsed.verifyBeforePublish ?? ["Live research still needs a human to open the sources."],
     modeNote: "Live model. Confirm every fact.",
+    channelLessons: fallback.channelLessons ?? [],
   };
 }
 
@@ -1207,11 +1240,13 @@ function normaliseScript(text: string, topic: TopicCandidate): ScriptContent {
     quotePolicy: "No invented quotations.",
     sources: parsed.sources ?? [],
     verifyBeforePublish: ["Live draft. Check every fact."],
+    visualNotes: parsed.visualNotes ?? ["Mark every picture the editor is not allowed to use without a licence."],
+    handover: parsed.handover ?? "Editor and voice take this script only after it is approved.",
   };
 }
 
 function scriptMarkdown(script: ScriptContent): string {
-  return [`# ${script.title}`, "", "## Cold open", "", script.coldOpen, "", ...script.chapters.flatMap((chapter) => [`## ${chapter.title}`, "", chapter.narration, ""]), "", `Spoken words: ${script.wordCount}`, ""].join("\n");
+  return [`# ${script.title}`, "", "## Cold open", "", script.coldOpen, "", ...script.chapters.flatMap((chapter) => [`## ${chapter.title}`, "", chapter.narration, ""]), "", "## Visual notes for the editor", "", ...(script.visualNotes ?? []).map((note) => `- ${note}`), "", script.handover ?? "", "", `Spoken words: ${script.wordCount}`, ""].join("\n");
 }
 
 function researchMarkdown(research: ResearchContent): string {

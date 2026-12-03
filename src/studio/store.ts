@@ -3,10 +3,14 @@ import { mkdirSync } from "node:fs";
 import path from "node:path";
 import type { JobState } from "./types";
 
+export type Lesson = { id: string; jobId: string | null; note: string; views: number | null; createdAt: string };
+
 export type Store = {
   save: (state: JobState) => void;
   load: (id: string) => JobState | null;
   list: () => JobState[];
+  addLesson: (lesson: Lesson) => void;
+  listLessons: () => Lesson[];
   close: () => void;
 };
 
@@ -22,7 +26,14 @@ export function openStore(dbPath: string): Store {
       updated_at TEXT NOT NULL,
       revision INTEGER NOT NULL,
       data TEXT NOT NULL
-    )
+    );
+    CREATE TABLE IF NOT EXISTS lessons (
+      id TEXT PRIMARY KEY,
+      job_id TEXT,
+      note TEXT NOT NULL,
+      views INTEGER,
+      created_at TEXT NOT NULL
+    );
   `);
   const upsert = db.prepare(`
     INSERT INTO jobs (id, status, title, updated_at, revision, data)
@@ -54,6 +65,25 @@ export function openStore(dbPath: string): Store {
     list() {
       const rows = db.prepare("SELECT data FROM jobs ORDER BY updated_at DESC").all() as { data: string }[];
       return rows.map((row) => JSON.parse(row.data) as JobState);
+    },
+    addLesson(lesson) {
+      db.prepare("INSERT INTO lessons (id, job_id, note, views, created_at) VALUES (?, ?, ?, ?, ?)").run(
+        lesson.id,
+        lesson.jobId,
+        lesson.note,
+        lesson.views,
+        lesson.createdAt,
+      );
+    },
+    listLessons() {
+      const rows = db.prepare("SELECT id, job_id, note, views, created_at FROM lessons ORDER BY created_at DESC").all() as {
+        id: string;
+        job_id: string | null;
+        note: string;
+        views: number | null;
+        created_at: string;
+      }[];
+      return rows.map((row) => ({ id: row.id, jobId: row.job_id, note: row.note, views: row.views, createdAt: row.created_at }));
     },
     close() {
       db.close();

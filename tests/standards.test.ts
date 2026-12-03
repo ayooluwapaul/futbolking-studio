@@ -39,6 +39,8 @@ describe("channel standards", () => {
       voiceNote: "",
       broadcastAudio: true,
       sampleRate: 22050,
+      inspiration: "test",
+      pronunciations: [],
     };
     const checks = assessAudio(audio);
     expect(checks.find((check) => check.id === "wpm")?.status).toBe("fail");
@@ -47,6 +49,8 @@ describe("channel standards", () => {
       phase: "finals",
       direction: "",
       likenessNote: "original",
+      nicheNote: "one face",
+      handover: "keep one subject",
       variants: [{ id: "a", label: "Final 1", overlayWords: ["ONE", "FACE", "TOO", "MANY", "WORDS"], subjectCount: 1, prompt: "" }],
     };
     expect(assessThumbnails(thumbs).some((check) => check.status === "fail")).toBe(true);

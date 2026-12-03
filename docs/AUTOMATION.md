@@ -8,7 +8,7 @@ Mock mode does the whole path with no keys. "Automatic" here means the studio wi
 | 12–15 minute script with sources | Yes, for the demo story. Custom briefs are a workshop draft in the house shape | Opus, if you want the model to write a new story rather than the house draft | You approve the words. You do not let a quotation through unless a source carries it |
 | Voice-over | Yes. Local British voice, paced at 165–180 wpm | ElevenLabs, stock voice only. Do not clone a broadcaster | You listen. You send it back if it rushes or sounds wrong |
 | Storyboard | Yes | No | You accept which shots would need a licence |
-| Illustrated opening | Yes, ffmpeg, original graphics, about 90 seconds, with the full narration as a separate WAV | No | You watch it |
+| Illustrated opening | Yes. ffmpeg, 1080p, original graphics, about 90 seconds, an original tone under the voice, full narration as a separate WAV | No | You watch it. A commercial score is yours to license |
 | Match footage edit | No | No tool in this studio. Paying an editing API does not create a licence | You supply pictures you have the right to use, or you publish the illustrated film instead |
 | Thumbnail concepts and finals | Yes. Original posters, one figure, two or three words | A premium stills model. The prompt forbids a photoreal likeness and forbids crests | You pick a favourite. You may later swap in a photograph you have licensed. The studio will not scrape one |
 | Titles, description, tags, chapters | Yes | Opus, on a live job | You read the recommended title. Names and spelling are checked, and you still own the click |

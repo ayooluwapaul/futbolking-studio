@@ -5,9 +5,9 @@ export const STAGE_KEYS = [
   "audio",
   "storyboard",
   "thumbnail_concepts",
-  "metadata",
   "video",
   "thumbnail",
+  "metadata",
   "qa",
   "package",
 ] as const;
@@ -21,9 +21,9 @@ export const STAGE_DEPS: Record<StageKey, StageKey[]> = {
   audio: ["script"],
   storyboard: ["script"],
   thumbnail_concepts: ["script"],
-  metadata: ["script"],
   video: ["audio", "storyboard"],
   thumbnail: ["thumbnail_concepts"],
+  metadata: ["video", "thumbnail"],
   qa: ["script", "audio", "storyboard", "video", "thumbnail", "metadata"],
   package: ["qa"],
 };
@@ -124,6 +124,7 @@ export type ResearchContent = {
   sources: Source[];
   verifyBeforePublish: string[];
   modeNote: string;
+  channelLessons: string[];
 };
 
 export type TopicContent = {
@@ -151,6 +152,8 @@ export type ScriptContent = {
   quotePolicy: string;
   sources: Source[];
   verifyBeforePublish: string[];
+  visualNotes: string[];
+  handover: string;
 };
 
 export type AudioContent = {
@@ -164,6 +167,8 @@ export type AudioContent = {
   voiceNote: string;
   broadcastAudio: boolean;
   sampleRate: number;
+  inspiration: string;
+  pronunciations: { written: string; spoken: string }[];
 };
 
 export type Shot = {
@@ -180,6 +185,8 @@ export type StoryboardContent = {
   summary: string;
   shots: Shot[];
   footageNote: string;
+  soundtrack: string;
+  handover: string;
 };
 
 export type ThumbVariant = {
@@ -196,6 +203,8 @@ export type ThumbnailContent = {
   variants: ThumbVariant[];
   direction: string;
   likenessNote: string;
+  nicheNote: string;
+  handover: string;
 };
 
 export type PublishingPlan = {

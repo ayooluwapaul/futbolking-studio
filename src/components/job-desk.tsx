@@ -399,6 +399,16 @@ function Preview({
     return (
       <div className="space-y-4 text-sm leading-6">
         <p className="text-gold">{content.modeNote}</p>
+        {content.channelLessons?.length > 0 && (
+          <div>
+            <h3 className="font-serif text-xl">What the last films taught the desk</h3>
+            <ul className="mt-2 list-disc pl-5">
+              {content.channelLessons.map((lesson) => (
+                <li key={lesson}>{lesson}</li>
+              ))}
+            </ul>
+          </div>
+        )}
         <p>{content.summary}</p>
         <p>
           Viral read, {content.viralAssessment.score}/100. {content.viralAssessment.verdict}
@@ -446,6 +456,13 @@ function Preview({
         <p className="text-muted">
           {content.wordCount} spoken words · about {content.estimatedMinutes} minutes at {content.targetWpm} wpm. {content.quotePolicy}
         </p>
+        <p className="text-muted">{content.handover}</p>
+        <h3 className="font-serif text-xl">Pictures for the editor</h3>
+        <ul className="list-disc pl-5">
+          {(content.visualNotes ?? []).map((note) => (
+            <li key={note}>{note}</li>
+          ))}
+        </ul>
         <h3 className="font-serif text-xl">Cold open</h3>
         {content.coldOpen.split("\n\n").map((paragraph) => (
           <p key={paragraph.slice(0, 24)}>{paragraph}</p>
@@ -471,6 +488,16 @@ function Preview({
         <p>
           {content.voiceLabel}. Spoken pace {content.spokenWpm} wpm. Programme {Math.round(content.programmeSeconds / 60)} minutes.
         </p>
+        <p className="text-muted">{content.inspiration}</p>
+        {content.pronunciations?.length > 0 && (
+          <ul className="text-muted">
+            {content.pronunciations.map((item) => (
+              <li key={item.written}>
+                {item.written} is spoken “{item.spoken}”.
+              </li>
+            ))}
+          </ul>
+        )}
         <p className="text-muted">{content.voiceNote}</p>
         {file && <audio controls src={`/api/jobs/${id}/assets/${file.path}`} preload="metadata" />}
         {file && (
@@ -487,6 +514,8 @@ function Preview({
       <div className="text-sm">
         <p>{content.summary}</p>
         <p className="mt-2 text-clay">{content.footageNote}</p>
+        <p className="mt-2">{content.soundtrack}</p>
+        <p className="mt-2 text-muted">{content.handover}</p>
         <div className="mt-4 overflow-x-auto">
           <table className="w-full text-left">
             <thead className="text-xs uppercase tracking-wider text-muted">
@@ -515,6 +544,7 @@ function Preview({
     return (
       <div>
         <p className="text-sm text-muted">{content.direction}</p>
+        <p className="mt-1 text-sm text-muted">{content.nicheNote}</p>
         <p className="mt-1 text-sm text-muted">{content.likenessNote}</p>
         <div className="mt-4 grid gap-3 sm:grid-cols-2">
           {content.variants.map((variant) => (
@@ -611,6 +641,7 @@ function Preview({
           Download the full package
         </a>
       )}
+      <LessonForm id={id} />
       <ul className="mt-4 space-y-1 text-muted">
         {content.files.map((file) => (
           <li key={file.archivePath}>
@@ -619,6 +650,55 @@ function Preview({
         ))}
       </ul>
     </div>
+  );
+}
+
+function LessonForm({ id }: { id: string }) {
+  const [note, setNote] = useState("");
+  const [views, setViews] = useState("");
+  const [saved, setSaved] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  async function save() {
+    setError(null);
+    const response = await fetch(`/api/jobs/${id}/lessons`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ note, views: views ? Number(views) : undefined }),
+    });
+    const body = await response.json();
+    if (!response.ok) {
+      setError(body.error ?? "The note was not saved.");
+      return;
+    }
+    setSaved("Saved. The next research pack will carry this.");
+    setNote("");
+  }
+
+  return (
+    <form
+      className="mt-6 border-t border-line pt-4"
+      onSubmit={(event) => {
+        event.preventDefault();
+        void save();
+      }}
+    >
+      <h3 className="font-serif text-xl">After you publish</h3>
+      <p className="mt-1 text-muted">Views, retention, or a sentence on what worked. The next film’s research will read it. This is not a YouTube connection.</p>
+      <label className="mt-3 block text-sm" htmlFor="views">
+        Views, if you have them
+      </label>
+      <input id="views" inputMode="numeric" value={views} onChange={(event) => setViews(event.target.value)} className="mt-1 w-40 rounded-full border border-line bg-ink px-3 py-2" />
+      <label className="mt-3 block text-sm" htmlFor="lesson">
+        What should the next film learn?
+      </label>
+      <textarea id="lesson" value={note} onChange={(event) => setNote(event.target.value)} rows={3} className="mt-1 w-full rounded-2xl border border-line bg-ink px-3 py-2" />
+      {error && <p className="mt-2 text-clay">{error}</p>}
+      {saved && <p className="mt-2 text-olive">{saved}</p>}
+      <Button className="mt-3" size="sm" type="submit" disabled={note.trim().length < 8}>
+        Save for the next job
+      </Button>
+    </form>
   );
 }
 
@@ -639,8 +719,8 @@ function Compare({
     const b = current.content as ScriptContent;
     return (
       <div className="mt-6 grid gap-3 border-t border-line pt-4 md:grid-cols-2">
-        <pre className="max-h-64 overflow-auto whitespace-pre-wrap text-xs text-muted">Version {previous.version}{"\n"}{a.coldOpen}</pre>
-        <pre className="max-h-64 overflow-auto whitespace-pre-wrap text-xs">Version {current.version}{"\n"}{b.coldOpen}</pre>
+        <pre className="max-h-80 overflow-auto whitespace-pre-wrap text-xs text-muted">Version {previous.version} · {a.wordCount} words{"\n"}{a.spokenText.slice(0, 1600)}</pre>
+        <pre className="max-h-80 overflow-auto whitespace-pre-wrap text-xs">Version {current.version} · {b.wordCount} words{"\n"}{b.spokenText.slice(0, 1600)}</pre>
       </div>
     );
   }

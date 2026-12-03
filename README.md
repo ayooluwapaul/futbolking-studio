@@ -12,6 +12,7 @@ Then open [http://127.0.0.1:4317](http://127.0.0.1:4317). The first launch start
 
 ## Read next
 
+- [The channel audit the desks follow](docs/AUDIT.md)
 - [Setup and deployment, for someone who does not write code](docs/SETUP.md)
 - [How the studio is built](docs/ARCHITECTURE.md)
 - [What a video costs](docs/COSTS.md)
