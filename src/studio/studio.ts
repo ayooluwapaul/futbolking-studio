@@ -29,7 +29,7 @@ import {
 } from "./desks";
 import { loadSkill } from "./skills";
 import { voiceModel } from "./models";
-import { assembleVideo, ensureDir, estimateChars, measuredWpm, speakWithEspeak, stitchProgramme, wavDuration, writeOriginalBed, writePlaceholderClip, writeToneWav } from "./media";
+import { assembleVideo, ensureDir, estimateChars, measuredWpm, narrationSeconds, pictureBudget, requireDuration, speakWithEspeak, stitchProgramme, wavDuration, writeOriginalBed, writePlaceholderClip, writeToneWav } from "./media";
 import { clipWindow, creditsFor, labelRisk, normaliseClipQueries, queriesFromStoryboard, trimClip } from "./clips";
 import { gatherLiveClips } from "./clip-fetch";
 import { gatherTrends } from "./trend-fetch";
@@ -944,7 +944,8 @@ async function produceAudio(
   const dir = path.join(dataDir, "jobs", state.job.id, "audio");
   ensureDir(dir);
   const version = (state.stages.audio.currentVersion ?? 0) + 1;
-  const relative = `audio/narration-v${version}.wav`;
+  const liveVoice = state.job.media !== "fast" && state.job.mode === "live" && Boolean(process.env.ELEVENLABS_API_KEY);
+  const relative = `audio/narration-v${version}.${liveVoice ? "mp3" : "wav"}`;
   const file = path.join(dataDir, "jobs", state.job.id, relative);
   let spokenWpm = TARGET_WPM;
   let fileSeconds = programmeSeconds(countWords(spoken), TARGET_WPM);
@@ -953,10 +954,10 @@ async function produceAudio(
   if (state.job.media === "fast") {
     writeToneWav(file, 1.2);
     fileSeconds = wavDuration(file);
-  } else if (state.job.mode === "live" && process.env.ELEVENLABS_API_KEY) {
+  } else if (liveVoice) {
     await elevenLabsToFile(config, spoken, voiced, file);
-    voiceLabel = `ElevenLabs ${voiceModel()}, stock British voice, with a pronunciation dictionary for the names in this film. Inspired by Jon Champion and Jim Beglin. Not a clone of either.`;
-    fileSeconds = wavDuration(file);
+    voiceLabel = `ElevenLabs ${voiceModel()}, stock British voice, mp3 at 44.1 kHz, with a pronunciation dictionary for the names in this film. Inspired by Jon Champion and Jim Beglin. Not a clone of either.`;
+    fileSeconds = await requireDuration(file, "Audio");
     spokenWpm = measuredWpm(countWords(spoken), fileSeconds);
   } else if (state.job.mode === "live") {
     throw new Error("Live voice needs ELEVENLABS_API_KEY, or switch this job to mock mode for the local British voice.");
@@ -965,16 +966,17 @@ async function produceAudio(
     fileSeconds = await speakWithEspeak(voiced.spoken, file, speed);
     spokenWpm = measuredWpm(countWords(spoken), fileSeconds);
     if (spokenWpm < 165 || spokenWpm > 180) {
-      speed = Math.round(speed * (TARGET_WPM / spokenWpm));
+      speed = Math.round(speed * (TARGET_WPM / Math.max(spokenWpm, 1)));
       fileSeconds = await speakWithEspeak(voiced.spoken, file, speed);
       spokenWpm = measuredWpm(countWords(spoken), fileSeconds);
     }
+    if (!(fileSeconds > 0)) fileSeconds = await requireDuration(file, "Audio");
   }
   const content: AudioContent = {
     wordCount: countWords(spoken),
     targetWpm: TARGET_WPM,
     spokenWpm: state.job.media === "fast" ? TARGET_WPM : spokenWpm,
-    programmeSeconds: programmeSeconds(countWords(spoken), state.job.media === "fast" ? TARGET_WPM : spokenWpm),
+    programmeSeconds: state.job.media === "fast" ? programmeSeconds(countWords(spoken), TARGET_WPM) : fileSeconds,
     fileSeconds,
     mediaMode: state.job.media,
     voiceLabel,
@@ -982,7 +984,7 @@ async function produceAudio(
       ? `Revision note, applied to the pace where it asked for slower or faster: ${feedback.trim()}`
       : "Pace is aimed at 165 to 180 words a minute, with room for the pauses. The narration is original. There is no television audio under it.",
     broadcastAudio: false,
-    sampleRate: 22050,
+    sampleRate: liveVoice ? 44100 : 22050,
     inspiration: "Deep British documentary delivery in the tradition of Jon Champion and Jim Beglin. Their names are a reference for pace and warmth, not a voice to copy.",
     pronunciations: voiced.guide,
   };
@@ -1242,14 +1244,15 @@ async function produceVideo(state: JobState, config: ProviderConfig, dataDir: st
     writeFileSync(png, renderCard(title, script.title));
     return png;
   });
-  const programme = audio.programmeSeconds;
-  const pictureSeconds = state.job.media === "fast" ? 2 : Math.min(90, programme);
-  const each = Math.max(3, pictureSeconds / frames.length);
+  const programme = await narrationSeconds(audio.programmeSeconds, path.join(root, audioAsset.path));
+  const pictureSeconds = pictureBudget(state.job.media, programme);
+  const each = Math.max(state.job.media === "fast" ? 0.4 : 3, pictureSeconds / frames.length);
   const relativeVideo = `video/programme-v${version}.mp4`;
   const relativeVtt = `video/captions-v${version}.vtt`;
   const relativeEdl = `video/edl-v${version}.json`;
   ensureDir(path.join(root, "video"));
-  writeFileSync(path.join(root, relativeVtt), toVtt(script.spokenText, audio.spokenWpm || TARGET_WPM));
+  const captionWpm = measuredWpm(countWords(script.spokenText), programme) || audio.spokenWpm || TARGET_WPM;
+  writeFileSync(path.join(root, relativeVtt), toVtt(script.spokenText, captionWpm));
   writeFileSync(
     path.join(root, relativeEdl),
     JSON.stringify({ shots: board.shots, note: board.footageNote, soundtrack: board.soundtrack, feedback: feedback ?? null }, null, 2),
@@ -1300,8 +1303,8 @@ async function produceVideo(state: JobState, config: ProviderConfig, dataDir: st
   const content: VideoContent = {
     previewNote:
       state.job.media === "fast"
-        ? "Short test picture at 1080p. The studio build renders a 90-second illustrated opening with an original tone under the voice. The WAV is the full narration. Grok Imagine is not called on a fast test."
-        : `A 1080p illustrated opening of about 90 seconds, with an original tone under the voice. The WAV is the full narration. Match footage is not in this file. ${grokNote}`,
+        ? "Short test picture at 1080p. The fast cut is a couple of seconds. The full narration is the audio file. Grok Imagine is not called on a fast test."
+        : `A 1080p illustrated programme covering the full narration (${Math.round(pictureSeconds)} seconds), with an original tone under the voice. Match footage is not in this file. ${grokNote}`,
     illustrativeClips: clips.map((clip) => ({ file: path.relative(root, clip.file), seconds: clip.seconds, model: clip.model })),
     sourcedClips: sourced.map((clip) => ({ id: clip.id, file: clip.file, risk: clip.risk, sourceUrl: clip.sourceUrl })),
     illustratedFilm: true,
@@ -1451,7 +1454,7 @@ async function elevenLabsToFile(
   const chunks = chunkText(text, 8000);
   const buffers: Buffer[] = [];
   for (const chunk of chunks) {
-    const response = await config.fetchImpl(`https://api.elevenlabs.io/v1/text-to-speech/${voice}`, {
+      const response = await config.fetchImpl(`https://api.elevenlabs.io/v1/text-to-speech/${voice}?output_format=mp3_44100_128`, {
       method: "POST",
       headers: {
         "xi-api-key": process.env.ELEVENLABS_API_KEY ?? "",

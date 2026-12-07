@@ -22,11 +22,96 @@ export function writeToneWav(file: string, seconds = 1.2, sampleRate = 22050) {
 
 export function wavDuration(file: string): number {
   const buf = readFileSync(file);
+  if (buf.length < 44) return 0;
   const rate = buf.readUInt32LE(24);
   const channels = buf.readUInt16LE(22);
   const bits = buf.readUInt16LE(34);
   const dataBytes = buf.length - 44;
-  return dataBytes / (rate * channels * (bits / 8));
+  const seconds = dataBytes / (rate * channels * (bits / 8));
+  return Number.isFinite(seconds) && seconds > 0 ? seconds : 0;
+}
+
+export function audioMagic(file: string): "wav" | "mp3" | "unknown" {
+  const buf = readFileSync(file).subarray(0, 12);
+  if (buf.length >= 12 && buf.toString("ascii", 0, 4) === "RIFF" && buf.toString("ascii", 8, 12) === "WAVE") return "wav";
+  if (buf.length >= 3 && buf.toString("ascii", 0, 3) === "ID3") return "mp3";
+  if (buf.length >= 2 && buf[0] === 0xff && (buf[1]! & 0xe0) === 0xe0) return "mp3";
+  return "unknown";
+}
+
+export async function mediaDuration(file: string): Promise<number> {
+  try {
+    const probed = await exec(
+      "ffprobe",
+      ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", file],
+      { encoding: "utf8" },
+    );
+    const stdout = typeof probed === "string" ? probed : probed.stdout;
+    const seconds = Number(String(stdout).trim());
+    if (Number.isFinite(seconds) && seconds > 0) return seconds;
+  } catch {
+    /* ffprobe missing or the file is not a media container */
+  }
+  if (audioMagic(file) === "wav") return wavDuration(file);
+  return 0;
+}
+
+export async function requireDuration(file: string, stage: "Audio" | "Video"): Promise<number> {
+  const seconds = await mediaDuration(file);
+  if (seconds > 0) return seconds;
+  if (stage === "Audio") {
+    throw new Error(
+      "The narration file has no measurable length. ffprobe could not read it, so this stage was not approved. Install ffprobe (it comes with ffmpeg: brew install ffmpeg) and retry Audio.",
+    );
+  }
+  throw new Error(
+    "The approved narration has no measurable length. ffprobe could not read the audio file, so nothing was re-recorded. Install ffprobe (brew install ffmpeg) and retry Video.",
+  );
+}
+
+export async function narrationSeconds(stored: number | null | undefined, file: string): Promise<number> {
+  const given = typeof stored === "number" ? stored : Number(stored);
+  if (Number.isFinite(given) && given > 0) return given;
+  return requireDuration(file, "Video");
+}
+
+export function pictureBudget(media: "fast" | "full", narrationSeconds: number): number {
+  if (!Number.isFinite(narrationSeconds) || narrationSeconds <= 0) {
+    throw new Error("The narration length is missing, so the picture length was not guessed.");
+  }
+  return media === "fast" ? 2 : narrationSeconds;
+}
+
+export function planPicture(
+  frames: { seconds: number }[],
+  clips: { seconds: number }[],
+  totalSeconds: number,
+): { kind: "frame" | "clip"; index: number; seconds: number }[] {
+  if (!frames.length || !Number.isFinite(totalSeconds) || totalSeconds <= 0) return [];
+  const planned: { kind: "frame" | "clip"; index: number; seconds: number }[] = [];
+  let budget = totalSeconds;
+  let frameCursor = 0;
+  let clipCursor = 0;
+  while (budget >= 0.35 && planned.length < 800) {
+    const frame = frames[frameCursor % frames.length]!;
+    const frameSeconds = Number(frame.seconds);
+    if (!Number.isFinite(frameSeconds) || frameSeconds <= 0) break;
+    const take = Math.min(frameSeconds, budget);
+    planned.push({ kind: "frame", index: frameCursor % frames.length, seconds: take });
+    budget -= take;
+    frameCursor += 1;
+    if (clips.length && budget >= 0.5) {
+      const clip = clips[clipCursor % clips.length]!;
+      const clipSeconds = Number(clip.seconds);
+      if (Number.isFinite(clipSeconds) && clipSeconds > 0) {
+        const clipTake = Math.min(clipSeconds, budget);
+        planned.push({ kind: "clip", index: clipCursor % clips.length, seconds: clipTake });
+        budget -= clipTake;
+        clipCursor += 1;
+      }
+    }
+  }
+  return planned;
 }
 
 function wavHeader(pcm: Buffer, sampleRate: number): Buffer {
@@ -65,11 +150,10 @@ export async function assembleVideo(options: {
   ensureDir(dir);
   const list = path.join(dir, "frames.txt");
   const lines: string[] = [];
-  let budget = options.maxSeconds ?? Number.POSITIVE_INFINITY;
-  const frames = options.frames.filter((frame) => budget > 0.2).map((frame) => {
-    const seconds = Math.min(frame.seconds, budget);
-    budget -= seconds;
-    return { ...frame, seconds };
+  const planned = planPicture(options.frames, [], options.maxSeconds ?? options.frames.reduce((sum, frame) => sum + frame.seconds, 0));
+  const frames = planned.flatMap((item) => {
+    const frame = options.frames[item.index];
+    return frame ? [{ ...frame, seconds: item.seconds }] : [];
   });
   if (!frames.length) throw new Error("No frames to assemble.");
   for (const frame of frames) {
@@ -104,7 +188,6 @@ export async function assembleVideo(options: {
     "aac",
     "-b:a",
     "128k",
-    "-shortest",
     options.output,
   );
   await exec("ffmpeg", args);
@@ -120,43 +203,41 @@ export async function stitchProgramme(options: {
 }) {
   const dir = path.dirname(options.output);
   ensureDir(dir);
+  const planned = planPicture(options.frames, options.clips, options.maxSeconds ?? options.frames.reduce((sum, frame) => sum + frame.seconds, 0));
   const segments: string[] = [];
-  let budget = options.maxSeconds ?? 90;
-  let clipIndex = 0;
-  for (const [index, frame] of options.frames.entries()) {
-    if (budget < 0.4) break;
-    const seconds = Math.min(frame.seconds, budget);
-    budget -= seconds;
-    const segment = path.join(dir, `card-${index + 1}.mp4`);
-    await exec("ffmpeg", [
-      "-y",
-      "-loop",
-      "1",
-      "-i",
-      frame.png,
-      "-t",
-      seconds.toFixed(3),
-      "-vf",
-      "scale=1920:1080,format=yuv420p",
-      "-r",
-      "12",
-      "-c:v",
-      "libx264",
-      "-an",
-      segment,
-    ]);
-    segments.push(segment);
-    const clip = options.clips[clipIndex];
-    if (clip && budget > 1) {
-      const take = Math.min(clip.seconds, budget);
-      budget -= take;
-      const clipSegment = path.join(dir, `clip-${clipIndex + 1}.mp4`);
+  for (const [index, item] of planned.entries()) {
+    if (item.kind === "frame") {
+      const frame = options.frames[item.index];
+      if (!frame) continue;
+      const segment = path.join(dir, `card-${index + 1}.mp4`);
+      await exec("ffmpeg", [
+        "-y",
+        "-loop",
+        "1",
+        "-i",
+        frame.png,
+        "-t",
+        item.seconds.toFixed(3),
+        "-vf",
+        "scale=1920:1080,format=yuv420p",
+        "-r",
+        "12",
+        "-c:v",
+        "libx264",
+        "-an",
+        segment,
+      ]);
+      segments.push(segment);
+    } else {
+      const clip = options.clips[item.index];
+      if (!clip) continue;
+      const clipSegment = path.join(dir, `clip-${index + 1}.mp4`);
       await exec("ffmpeg", [
         "-y",
         "-i",
         clip.file,
         "-t",
-        take.toFixed(3),
+        item.seconds.toFixed(3),
         "-vf",
         "scale=1920:1080,format=yuv420p",
         "-r",
@@ -167,7 +248,6 @@ export async function stitchProgramme(options: {
         clipSegment,
       ]);
       segments.push(clipSegment);
-      clipIndex += 1;
     }
   }
   if (!segments.length) throw new Error("No picture to assemble.");
@@ -179,7 +259,7 @@ export async function stitchProgramme(options: {
   if (options.bed) args.push("-i", options.bed);
   args.push(
     "-t",
-    String(Math.max(1, options.maxSeconds ?? 90)),
+    String(Math.max(1, options.maxSeconds ?? planned.reduce((sum, item) => sum + item.seconds, 0))),
     "-filter_complex",
     options.bed ? "[1:a][2:a]amix=inputs=2:duration=first:weights='1 0.12'[a]" : "[1:a]anull[a]",
     "-map",
@@ -194,7 +274,6 @@ export async function stitchProgramme(options: {
     "aac",
     "-b:a",
     "128k",
-    "-shortest",
     options.output,
   );
   await exec("ffmpeg", args);
