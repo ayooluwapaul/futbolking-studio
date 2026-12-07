@@ -29,6 +29,7 @@ import {
 } from "./desks";
 import { loadSkill } from "./skills";
 import { illustrateGrokClips } from "./grok-video";
+import { buildEditorPack, folderOpenCommand, wantsGrokPreview, wantsRoughPreview } from "./handoff";
 import { voiceModel } from "./models";
 import { assembleVideo, ensureDir, estimateChars, joinAudio, measuredWpm, mixCrowdUnder, narrationSeconds, pictureBudget, requireDuration, speakWithEspeak, stitchProgramme, wavDuration, writeOriginalBed, writePlaceholderClip, writeSilence, writeToneWav } from "./media";
 import { clipWindow, creditsFor, labelRisk, normaliseClipQueries, queriesFromStoryboard, trimClip } from "./clips";
@@ -355,6 +356,30 @@ export function openStudio(options: StudioOptions) {
       } catch {
         return null;
       }
+      return abs;
+    },
+    saveFinalCut(id: string, bytes: Buffer) {
+      const state = must(id);
+      const relative = "handoff/final.mp4";
+      const dest = path.join(dataDir, "jobs", id, relative);
+      ensureDir(path.dirname(dest));
+      writeFileSync(dest, bytes);
+      const version = state.stages.video.currentVersion;
+      const record = version == null ? null : state.versions.find((item) => item.stage === "video" && item.version === version);
+      if (record) (record.content as VideoContent).finalCut = relative;
+      pushEvent(state, "video", "info", "The editor's finished film was uploaded. QA can check it. ElevenLabs and xAI were not called.");
+      refresh(state);
+      store.save(state);
+      return state;
+    },
+    openHandoffFolder(id: string) {
+      const state = must(id);
+      const video = state.versions.find((item) => item.stage === "video" && item.version === state.stages.video.currentVersion);
+      const folder = (video?.content as VideoContent | undefined)?.handoffFolder;
+      if (!folder) throw new StudioError(404, "This job has no editor pack yet.");
+      const abs = path.resolve(dataDir, "jobs", id, folder);
+      const opener = folderOpenCommand(abs);
+      execFile(opener.command, opener.args, { timeout: 5000 }, () => {});
       return abs;
     },
     lessons() {
@@ -772,7 +797,7 @@ async function runStage(
   }
   if (key === "metadata") return [await produceMetadata(state, config, dataDir, source, feedback)];
   if (key === "video") return [await produceVideo(state, config, dataDir, source, feedback, report)];
-  if (key === "qa") return [produceQa(state)];
+  if (key === "qa") return [produceQa(state, dataDir)];
   if (key === "package") return [await producePackage(state, dataDir)];
   throw new Error(`Unknown stage ${key}`);
 }
@@ -1343,28 +1368,9 @@ async function produceVideo(
   if (!audioAsset) throw new Error("The approved narration has no audio file.");
   const version = (state.stages.video.currentVersion ?? 0) + 1;
   const root = path.join(dataDir, "jobs", state.job.id);
-  const frameDir = path.join(root, "frames", `v${version}`);
-  ensureDir(frameDir);
-  const cards = [script.coldOpen.slice(0, 80), ...script.chapters.map((chapter) => chapter.title)];
-  const cardFrames = cards.map((title, index) => {
-    const png = path.join(frameDir, `card-${index + 1}.png`);
-    writeFileSync(png, renderCard(title, script.title));
-    return png;
-  });
   const photos = (approved<ClipsContent>(state, "clips").photos ?? []).filter((photo) => photo.decision === "approve" && existsSync(path.join(root, photo.file)));
   const programme = await narrationSeconds(audio.programmeSeconds, path.join(root, audioAsset.path));
-  const pictureSeconds = pictureBudget(state.job.media, programme);
-  const each = Math.max(state.job.media === "fast" ? 0.4 : 3, pictureSeconds / Math.max(1, cardFrames.length + photos.length));
-  const relativeVideo = `video/programme-v${version}.mp4`;
-  const relativeVtt = `video/captions-v${version}.vtt`;
-  const relativeEdl = `video/edl-v${version}.json`;
-  ensureDir(path.join(root, "video"));
-  const captionWpm = measuredWpm(countWords(script.spokenText), programme) || audio.spokenWpm || TARGET_WPM;
-  writeFileSync(path.join(root, relativeVtt), toVtt(script.spokenText, captionWpm));
-  writeFileSync(
-    path.join(root, relativeEdl),
-    JSON.stringify({ shots: board.shots, note: board.footageNote, soundtrack: board.soundtrack, feedback: feedback ?? null }, null, 2),
-  );
+  report("Packing the editor handoff. No new narration and no Grok Imagine call.");
   const mood = moodFromSoundtrack(board.soundtrack, board.soundtrackMood);
   const localTracks = readMusicLibrary(musicDirectory());
   const skipIds = skippedMusicIds(state, feedback);
@@ -1388,86 +1394,82 @@ async function produceVideo(
   const musicNote = music.bed === "none" && state.job.mode === "live" && state.job.media === "full" && !localTracks.length
     ? `${music.note} Openverse did not return a CC0, PDM, CC BY, or CC BY-SA instrumental.`
     : music.note;
-  let bed: string | undefined;
-  let bedKind: "tone" | "music" | undefined;
-  if (music.bed === "tone") {
-    bed = path.join(root, `video/bed-v${version}.wav`);
-    await writeOriginalBed(bed, pictureSeconds);
-    bedKind = "tone";
-  } else if (music.bed === "music" && music.track) {
-    bed = music.track.file;
-    bedKind = "music";
-  }
-  const clips: { file: string; seconds: number; model: string }[] = [];
-  const clipCosts: Usage[] = [];
   const sourced = approved<ClipsContent>(state, "clips").clips.filter((clip) => clip.decision === "approve");
-  for (const clip of sourced) {
-    clips.push({ file: path.join(root, clip.file), seconds: clip.durationSeconds, model: clip.platform });
-  }
-  let grokNote = "Grok Imagine was not called. Mock mode and the fast test cut use title cards only.";
+  const brollDir = path.join(root, "video");
+  const broll = existsSync(brollDir)
+    ? readdirSync(brollDir).filter((name) => /^broll-.*\.mp4$/i.test(name)).map((name) => ({ file: path.join(brollDir, name), title: name }))
+    : [];
+  const thumbs = approvedIfReady<ThumbnailContent>(state, "thumbnail") ?? approvedIfReady<ThumbnailContent>(state, "thumbnail_concepts");
+  const meta = approvedIfReady<MetadataContent>(state, "metadata");
+  const recommended = meta?.titles.find((title) => title.recommended) ?? meta?.titles[0];
+  const pack = await buildEditorPack({
+    jobRoot: root,
+    version,
+    title: script.title,
+    duration: programme,
+    narrationFile: path.join(root, audioAsset.path),
+    takes: chapterPlan(script).takes,
+    timingMethod: "estimated",
+    shots: board.shots.map((shot) => ({
+      number: shot.number,
+      narration: shot.narration,
+      picture: shot.picture,
+      rights: shot.rights,
+      seconds: shot.seconds,
+    })),
+    photos: photos.map((photo) => ({ file: path.join(root, photo.file), credit: photo.credit, pageUrl: photo.pageUrl, licence: photo.licence, shot: photo.shot })),
+    clips: [...sourced.map((clip) => ({ file: path.join(root, clip.file), title: clip.title })), ...broll],
+    music: music.track
+      ? {
+          file: music.track.file,
+          title: music.track.title,
+          artist: music.track.artist,
+          source: music.track.source,
+          licence: music.track.licence,
+          attribution: music.track.attribution,
+          sourceUrl: music.track.sourceUrl,
+        }
+      : null,
+    thumbnails: (thumbs?.variants ?? []).flatMap((variant) => (variant.file ? [{ file: path.join(root, variant.file), label: variant.label }] : [])),
+    sources: script.sources.map((source) => ({ publisher: source.publisher, title: source.title, url: source.url })),
+    metadata: recommended ? { title: recommended.text, description: meta!.description, tags: meta!.tags } : null,
+  });
+  let roughNote = "Rough preview is off. Grok Imagine was not called.";
   const grokGaps: string[] = [];
-  if (state.job.mode === "live" && state.job.media === "full" && process.env.XAI_API_KEY) {
-    const shots = selectBroll(board);
-    const illustrated = await illustrateGrokClips({
+  const clipCosts: Usage[] = [];
+  let previewFile: string | undefined;
+  if (wantsRoughPreview(process.env.STUDIO_ROUGH_PREVIEW, feedback)) {
+    const picture = await renderRoughPreview({
+      state,
+      config,
       root,
       version,
-      prompts: shots.map((shot) => illustrativePrompt(shot.picture)),
-      fetchImpl: config.fetchImpl,
-      sleep: config.sleep,
-      onProgress: report,
+      script,
+      board,
+      photos,
+      sourced,
+      programme,
+      audioFile: path.join(root, audioAsset.path),
+      bed: music.bed === "music" && music.track ? music.track.file : undefined,
+      bedKind: music.bed === "music" ? "music" : music.bed === "tone" ? "tone" : undefined,
+      report,
+      grok: wantsGrokPreview(process.env.STUDIO_GROK_PREVIEW, feedback),
     });
-    for (const clip of illustrated.files) {
-      clips.push({ file: clip.absolute, seconds: clip.seconds, model: clip.model });
-      clipCosts.push(videoUsage(clip.seconds, true));
-    }
-    grokGaps.push(...illustrated.notes);
-    const made = illustrated.files.length;
-    const finished = made
-      ? `Grok Imagine made ${made} illustrative clip${made === 1 ? "" : "s"} of 6 seconds at 1080p. They are drawings that move, not match footage, and they contain no player likeness and no crest. Their own audio was discarded.`
-      : "Grok Imagine did not return a clip. The cut uses stills, Commons photos, and title cards.";
-    grokNote = [finished, ...grokGaps].join(" ");
-  } else if (state.job.mode === "live" && state.job.media === "full") {
-    grokNote = "XAI_API_KEY is not set, so the editor cut title cards instead of Grok Imagine clips. The narration is unchanged.";
-  }
-  const frameItems = [
-    ...cardFrames.map((png) => ({ png, seconds: state.job.media === "fast" ? 0.4 : each })),
-    ...photos.map((photo) => {
-      const creditPng = path.join(frameDir, `credit-${photo.id}.png`);
-      writeFileSync(creditPng, renderCreditStrip(photo.credit));
-      return {
-        png: path.join(root, photo.file),
-        seconds: state.job.media === "fast" ? 0.4 : each,
-        kenBurns: state.job.media === "full",
-        creditPng,
-      };
-    }),
-  ];
-  const picture = {
-    frames: frameItems,
-    audio: path.join(root, audioAsset.path),
-    output: path.join(root, relativeVideo),
-    maxSeconds: pictureSeconds,
-    bed,
-    bedKind,
-  };
-  if (clips.length || photos.length) {
-    await stitchProgramme({ ...picture, clips });
-  } else {
-    await assembleVideo(picture);
+    previewFile = picture.file;
+    grokGaps.push(...picture.gaps);
+    clipCosts.push(...picture.costs);
+    roughNote = picture.note;
   }
   const content: VideoContent = {
-    previewNote:
-      state.job.media === "fast"
-        ? `Short test picture at 1080p. The fast cut is a couple of seconds. The full narration is the audio file. ${musicNote} Grok Imagine is not called on a fast test.`
-        : `A 1080p illustrated programme covering the full narration (${Math.round(pictureSeconds)} seconds). ${musicNote} Match footage is not in this file. ${grokNote}`,
-    illustrativeClips: clips.map((clip) => ({ file: path.relative(root, clip.file), seconds: clip.seconds, model: clip.model })),
+    previewNote: `Editor handoff for a human cut. ${musicNote} ${roughNote} ${pack.warnings.join(" ")}`.trim(),
+    illustrativeClips: [],
     sourcedClips: sourced.map((clip) => ({ id: clip.id, file: clip.file, risk: clip.risk, sourceUrl: clip.sourceUrl })),
-    illustratedFilm: true,
+    illustratedFilm: false,
     programmeSeconds: programme,
-    fileSeconds: pictureSeconds,
+    fileSeconds: programme,
     mediaMode: state.job.media,
-    captionFile: relativeVtt,
-    edlFile: relativeEdl,
+    captionFile: `${pack.folder}/captions/narration.vtt`,
+    edlFile: `${pack.folder}/shot-list.csv`,
     footageCleared: false,
     musicNote,
     ...(music.credit ? { musicCredit: music.credit } : {}),
@@ -1484,24 +1486,35 @@ async function produceVideo(
         }
       : {}),
     photoCredits: photos.map((photo) => (photo.pageUrl ? `${photo.credit} — ${photo.pageUrl}` : photo.credit)),
+    handoffFolder: pack.folder,
+    handoffZip: pack.zip,
+    packFiles: pack.files,
+    warnings: pack.warnings,
+    timingMethod: pack.timingMethod,
+    ...(existsSync(path.join(root, "handoff", "final.mp4")) ? { finalCut: "handoff/final.mp4" } : {}),
   };
-  const videoBytes = statSync(path.join(root, relativeVideo)).size;
+  const zipAbs = path.join(root, pack.zip);
   return {
     source,
     feedback,
     content,
     assets: [
-      { path: relativeVideo, kind: "video", bytes: videoBytes, label: "Illustrated programme" },
-      { path: relativeVtt, kind: "text", bytes: statSync(path.join(root, relativeVtt)).size, label: "Captions" },
-      { path: relativeEdl, kind: "data", bytes: statSync(path.join(root, relativeEdl)).size, label: "Edit decision list" },
+      { path: pack.zip, kind: "zip", bytes: statSync(zipAbs).size, label: "Editor handoff pack" },
+      ...(previewFile ? [{ path: path.relative(root, previewFile), kind: "video" as const, bytes: statSync(/*turbopackIgnore: true*/ previewFile).size, label: "Rough preview" }] : []),
     ],
     notes: [
       {
-        id: "footage-video",
-        label: "Preview does not claim cleared match footage",
-        status: "warn",
-        detail: content.previewNote,
+        id: "handoff",
+        label: "Editor handoff, not an auto-cut",
+        status: "pass" as const,
+        detail: "A person cuts the film from this pack. The studio did not build an NLE timeline.",
       },
+      ...pack.warnings.map((detail, index) => ({
+        id: `handoff-warn-${index + 1}`,
+        label: "Pack warning",
+        status: "warn" as const,
+        detail,
+      })),
       ...grokGaps.map((detail, index) => ({
         id: `grok-gap-${index + 1}`,
         label: "Grok Imagine clip replaced with a still",
@@ -1509,19 +1522,120 @@ async function produceVideo(
         detail,
       })),
     ],
-    costs: [localUsage("Picture cut assembled with ffmpeg on this machine. No stock footage was fetched."), ...clipCosts],
-    events: ["Illustrated programme assembled. It is not an archive edit.", grokNote],
+    costs: [localUsage("Editor handoff packed on this machine. ElevenLabs and xAI were not called."), ...clipCosts],
+    events: ["Editor handoff pack is ready.", roughNote],
   };
 }
 
-function produceQa(state: JobState): ProducedPiece {
+async function renderRoughPreview(input: {
+  state: JobState;
+  config: ProviderConfig;
+  root: string;
+  version: number;
+  script: ScriptContent;
+  board: StoryboardContent;
+  photos: { id: string; file: string; credit: string }[];
+  sourced: { file: string; durationSeconds: number; platform: string }[];
+  programme: number;
+  audioFile: string;
+  bed?: string;
+  bedKind?: "tone" | "music";
+  report: (message: string) => void;
+  grok: boolean;
+}): Promise<{ file: string; note: string; gaps: string[]; costs: Usage[] }> {
+  const frameDir = path.join(input.root, "frames", `v${input.version}`);
+  ensureDir(frameDir);
+  const cards = [input.script.coldOpen.slice(0, 80), ...input.script.chapters.map((chapter) => chapter.title)];
+  const cardFrames = cards.map((title, index) => {
+    const png = path.join(frameDir, `card-${index + 1}.png`);
+    writeFileSync(png, renderCard(title, input.script.title));
+    return png;
+  });
+  const pictureSeconds = pictureBudget(input.state.job.media, input.programme);
+  const each = Math.max(input.state.job.media === "fast" ? 0.4 : 3, pictureSeconds / Math.max(1, cardFrames.length + input.photos.length));
+  const relativeVideo = `video/programme-v${input.version}.mp4`;
+  ensureDir(path.join(input.root, "video"));
+  let bed = input.bed;
+  let bedKind = input.bedKind;
+  if (!bed && input.bedKind === "tone") {
+    bed = path.join(input.root, `video/bed-v${input.version}.wav`);
+    await writeOriginalBed(bed, pictureSeconds);
+    bedKind = "tone";
+  }
+  const clips: { file: string; seconds: number; model: string }[] = input.sourced.map((clip) => ({
+    file: path.join(input.root, clip.file),
+    seconds: clip.durationSeconds,
+    model: clip.platform,
+  }));
+  const costs: Usage[] = [];
+  const gaps: string[] = [];
+  if (input.grok) {
+    const shots = selectBroll(input.board);
+    const illustrated = await illustrateGrokClips({
+      root: input.root,
+      version: input.version,
+      prompts: shots.map((shot) => illustrativePrompt(shot.picture)),
+      fetchImpl: input.config.fetchImpl,
+      sleep: input.config.sleep,
+      onProgress: input.report,
+    });
+    for (const clip of illustrated.files) {
+      clips.push({ file: clip.absolute, seconds: clip.seconds, model: clip.model });
+      costs.push(videoUsage(clip.seconds, true));
+    }
+    gaps.push(...illustrated.notes);
+  }
+  const frameItems = [
+    ...cardFrames.map((png) => ({ png, seconds: input.state.job.media === "fast" ? 0.4 : each })),
+    ...input.photos.map((photo) => {
+      const creditPng = path.join(frameDir, `credit-${photo.id}.png`);
+      writeFileSync(creditPng, renderCreditStrip(photo.credit));
+      return { png: path.join(input.root, photo.file), seconds: input.state.job.media === "fast" ? 0.4 : each, kenBurns: input.state.job.media === "full", creditPng };
+    }),
+  ];
+  const picture = {
+    frames: frameItems,
+    audio: input.audioFile,
+    output: path.join(input.root, relativeVideo),
+    maxSeconds: pictureSeconds,
+    bed,
+    bedKind,
+  };
+  if (clips.length || input.photos.length) await stitchProgramme({ ...picture, clips });
+  else await assembleVideo(picture);
+  return {
+    file: picture.output,
+    note: input.grok ? "Rough preview included Grok Imagine because STUDIO_GROK_PREVIEW=1." : "Rough preview is a local stills cut. Grok Imagine was not called.",
+    gaps,
+    costs,
+  };
+}
+
+function produceQa(state: JobState, dataDir: string): ProducedPiece {
   loadSkill("qa");
   const topic = chosenTopic(state);
+  const handoff = approved<VideoContent>(state, "video");
+  const finalCut = path.join(dataDir, "jobs", state.job.id, "handoff", "final.mp4");
+  const finalReady = existsSync(finalCut);
   const checks = [
     ...assessScript(approved(state, "script")),
     ...assessAudio(approved(state, "audio")),
     ...assessThumbnails(approved(state, "thumbnail")),
     ...assessMetadata(approved(state, "metadata"), topic.mustName, topic.forbiddenSpellings),
+    {
+      id: "handoff-pack",
+      label: "Editor handoff pack is in the job",
+      status: handoff.handoffZip ? "pass" as const : "fail" as const,
+      detail: handoff.handoffZip ? `Pack: ${handoff.handoffZip}` : "Regenerate Video. The editor pack was not written.",
+    },
+    {
+      id: "final-cut",
+      label: "Editor's finished film is uploaded",
+      status: finalReady ? "pass" as const : "warn" as const,
+      detail: finalReady
+        ? "The uploaded edit is ready for the package. The studio did not publish it."
+        : "Upload the editor's mp4 on the Video gate. The handoff pack can still be approved and downloaded.",
+    },
     {
       id: "no-publish",
       label: "The studio has no publish action",
@@ -1569,6 +1683,13 @@ async function producePackage(state: JobState, dataDir: string): Promise<Produce
   copyLatestAssets(state, root, staging, "audio");
   copyLatestAssets(state, root, staging, "video");
   copyLatestAssets(state, root, staging, "thumbnail");
+  const handoffDir = videoCut.handoffFolder ? path.join(root, videoCut.handoffFolder) : "";
+  if (handoffDir && existsSync(handoffDir)) copyTree(handoffDir, path.join(staging, "handoff"));
+  const finalCut = path.join(root, "handoff", "final.mp4");
+  if (existsSync(finalCut)) {
+    mkdirSync(path.join(staging, "handoff"), { recursive: true });
+    copyFileSync(finalCut, path.join(staging, "handoff", "final.mp4"));
+  }
   const zipRelative = `package/futbolking-${state.job.id}-v${version}.zip`;
   const zipAbs = path.join(root, zipRelative);
   await exec("zip", ["-qr", zipAbs, "."], { cwd: staging });
@@ -1582,8 +1703,9 @@ async function producePackage(state: JobState, dataDir: string): Promise<Produce
     zipFile: zipRelative,
     neverAutoPublishes: true,
     publishSteps: [
-      "Download the package.",
-      "Read licensing.md. The preview is an illustrated film, not cleared match footage.",
+      "Download the package and the editor handoff.",
+      "Give the handoff folder to the editor. Upload their finished mp4 on the Video gate before you publish.",
+      "Read licensing.md. The pack is not cleared match footage.",
       "If you add footage, only add footage you have a licence for.",
       "Open YouTube Studio yourself and upload. This application has no upload button.",
       "Paste the recommended title, the description and the chapters.",
@@ -1599,6 +1721,16 @@ async function producePackage(state: JobState, dataDir: string): Promise<Produce
     costs: [localUsage("Package zipped locally.")],
     events: ["Final package is ready for a human. It will not be published automatically."],
   };
+}
+
+function copyTree(from: string, to: string) {
+  mkdirSync(to, { recursive: true });
+  for (const entry of readdirSync(from, { withFileTypes: true })) {
+    const source = path.join(from, entry.name);
+    const dest = path.join(to, entry.name);
+    if (entry.isDirectory()) copyTree(source, dest);
+    else copyFileSync(source, dest);
+  }
 }
 
 function copyLatestAssets(state: JobState, root: string, staging: string, key: StageKey) {

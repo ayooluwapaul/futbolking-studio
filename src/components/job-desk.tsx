@@ -339,6 +339,8 @@ export function JobDesk({ id }: { id: string }) {
                 onDecidePhoto={(photoId, photoDecision) => act({ action: "decide_photo", photoId, photoDecision })}
                 canChangeMusic={selected === "video" && stage.status === "awaiting_approval"}
                 onDifferentTrack={() => act({ action: "regenerate", feedback: "skip-music" })}
+                onRoughPreview={() => act({ action: "regenerate", feedback: "rough-preview" })}
+                onRefresh={() => void load()}
               />
             ) : (
               <p className="text-muted">Nothing here yet. Earlier gates still have to be approved.</p>
@@ -601,6 +603,8 @@ function Preview({
   onDecidePhoto,
   canChangeMusic,
   onDifferentTrack,
+  onRoughPreview,
+  onRefresh,
 }: {
   id: string;
   selected: StageKey;
@@ -613,6 +617,8 @@ function Preview({
   onDecidePhoto: (photoId: string, photoDecision: "approve" | "reject") => void;
   canChangeMusic: boolean;
   onDifferentTrack: () => void;
+  onRoughPreview: () => void;
+  onRefresh: () => void;
 }) {
   const asset = (kind: string) => version.assets.find((item) => item.kind === kind);
   if (selected === "research") {
@@ -916,6 +922,50 @@ function Preview({
     return (
       <div className="space-y-3 text-sm">
         <p>{content.previewNote}</p>
+        {content.handoffZip && (
+          <div className="flex flex-wrap gap-3">
+            <a className="text-accent" href={`/api/jobs/${id}/assets/${content.handoffZip}?download=1`}>
+              Download pack (.zip)
+            </a>
+            <button className="text-accent" type="button" onClick={() => void fetch(`/api/jobs/${id}/handoff/open`, { method: "POST" })}>
+              Open folder
+            </button>
+            <Button size="sm" variant="outline" onClick={onRoughPreview}>
+              Rough preview
+            </Button>
+          </div>
+        )}
+        {(content.warnings ?? []).length > 0 && (
+          <ul className="text-clay">
+            {content.warnings!.map((warning) => (
+              <li key={warning}>{warning}</li>
+            ))}
+          </ul>
+        )}
+        {(content.packFiles ?? []).length > 0 && (
+          <ul className="max-h-48 overflow-auto text-muted">
+            {content.packFiles!.map((file) => (
+              <li key={file}>{file}</li>
+            ))}
+          </ul>
+        )}
+        <label className="block">
+          Upload final edit
+          <input
+            className="mt-2 block text-sm"
+            type="file"
+            accept="video/mp4,.mp4"
+            onChange={async (event) => {
+              const chosen = event.target.files?.[0];
+              if (!chosen) return;
+              const body = new FormData();
+              body.set("file", chosen);
+              await fetch(`/api/jobs/${id}/final`, { method: "POST", body });
+              onRefresh();
+            }}
+          />
+        </label>
+        {content.finalCut && <p className="text-olive">Finished film uploaded.</p>}
         {(content.musicTitle || content.musicCredit) && (
           <div className="rounded-2xl border border-line px-3 py-2">
             {content.musicTitle && <p>Track: {content.musicTitle}{content.musicArtist ? ` — ${content.musicArtist}` : ""}</p>}
