@@ -85,6 +85,7 @@ import {
   type StoryboardContent,
   type ThumbnailContent,
   type TopicCandidate,
+  type TrendIdea,
   type TrendsContent,
   type VersionSource,
   type VideoContent,
@@ -1511,8 +1512,85 @@ function chunkText(text: string, size: number): string[] {
 function chosenTopic(state: JobState): TopicCandidate {
   const id = state.job.chosenTopicId;
   if (!id) throw new Error("No topic has been approved.");
-  const research = approved<ResearchContent>(state, "research");
-  return research.topics.find((topic) => topic.id === id) ?? topicById(id);
+  const research = approvedIfReady<ResearchContent>(state, "research");
+  const fromResearch = research?.topics.find((topic) => topic.id === id);
+  if (fromResearch) return fromResearch;
+  const idea = trendIdeaById(state, id);
+  if (idea) return topicFromIdea(idea, research);
+  if (state.job.mode === "mock") {
+    try {
+      return topicById(id);
+    } catch {
+      return topicFromBrief(state, research);
+    }
+  }
+  return topicFromBrief(state, research);
+}
+
+function trendIdeaById(state: JobState, id: string): TrendIdea | null {
+  const trends = approvedIfReady<TrendsContent>(state, "trends");
+  return trends?.ideas.find((idea) => idea.id === id) ?? null;
+}
+
+function topicFromIdea(idea: TrendIdea, research: ResearchContent | null): TopicCandidate {
+  const names = idea.subjects
+    .filter((subject) => subject.role !== "opponent" && subject.name.trim().length > 1)
+    .map((subject) => subject.name.trim());
+  const researchTopic = research?.topics.find((topic) => topic.id === idea.id);
+  return {
+    id: idea.id,
+    title: idea.title,
+    logline: idea.hook,
+    shape: "story",
+    mustName: names.length ? names.slice(0, 3) : researchTopic?.mustName ?? wordsFromTitle(idea.title).slice(0, 2),
+    forbiddenSpellings: researchTopic?.forbiddenSpellings ?? [],
+    viralScore: idea.score,
+    why: idea.whyNow,
+    thumbnailWords: thumbnailWords(idea.title),
+    recommended: true,
+  };
+}
+
+function topicFromBrief(state: JobState, research: ResearchContent | null): TopicCandidate {
+  const title = state.job.title.trim() || state.job.brief.slice(0, 80);
+  return {
+    id: state.job.chosenTopicId || "owner-brief",
+    title,
+    logline: state.job.brief.slice(0, 240),
+    shape: "story",
+    mustName: wordsFromTitle(title).slice(0, 2),
+    forbiddenSpellings: [],
+    viralScore: research?.viralAssessment.score ?? 0,
+    why: state.job.brief.slice(0, 240),
+    thumbnailWords: thumbnailWords(title),
+    recommended: true,
+  };
+}
+
+function wordsFromTitle(title: string): string[] {
+  return title
+    .split(/\s+/)
+    .map((word) => word.replace(/[^A-Za-z0-9]/g, ""))
+    .filter((word) => word.length > 2 && !["How", "The", "And", "For", "That", "With", "From", "Then"].includes(word));
+}
+
+function thumbnailWords(title: string): string[][] {
+  const words = wordsFromTitle(title).map((word) => word.toUpperCase());
+  const sets: string[][] = [];
+  for (let index = 0; index < words.length && sets.length < 4; index += 2) {
+    const pair = words.slice(index, index + 2);
+    if (pair.length === 1) pair.push("STORY");
+    sets.push(pair);
+  }
+  while (sets.length < 3) sets.push(["ONE", "STORY"]);
+  return sets;
+}
+
+function approvedIfReady<T>(state: JobState, key: StageKey): T | null {
+  const number = state.stages[key]?.approvedVersion;
+  if (number == null) return null;
+  const found = state.versions.find((item) => item.stage === key && item.version === number);
+  return found ? (found.content as T) : null;
 }
 
 function approved<T>(state: JobState, key: StageKey): T {
@@ -1613,15 +1691,21 @@ function normaliseResearch(text: string, state: JobState): ResearchContent {
   if (!parsed.summary || !Array.isArray(parsed.topics) || parsed.topics.length === 0) {
     throw new Error("Research JSON was missing a summary or topics.");
   }
-  const fallback = researchFor(state, null);
+  const idea = state.job.chosenTopicId ? trendIdeaById(state, state.job.chosenTopicId) : null;
   return {
     summary: String(parsed.summary),
-    viralAssessment: parsed.viralAssessment ?? fallback.viralAssessment,
+    viralAssessment: parsed.viralAssessment ?? {
+      score: idea?.score ?? 0,
+      verdict: "Live research. Read the sources before you treat the score as anything but an estimate.",
+      matchesHits: [],
+      risks: ["Confirm every date against the cited pages."],
+      evergreen: idea?.shelfLife === "evergreen",
+    },
     topics: parsed.topics as ResearchContent["topics"],
     sources: parsed.sources ?? [],
     verifyBeforePublish: parsed.verifyBeforePublish ?? ["Live research still needs a human to open the sources."],
     modeNote: "Live model. Confirm every fact.",
-    channelLessons: fallback.channelLessons ?? [],
+    channelLessons: parsed.channelLessons ?? [],
   };
 }
 

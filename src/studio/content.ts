@@ -331,7 +331,7 @@ export function thumbnailDirection(topic: TopicCandidate, phase: "concepts" | "f
     direction:
       "One illustrated figure. Two or three words. No red multi-face template, no crests, no photoreal likeness of the player. The owner may later swap in a photograph they have the right to use.",
     likenessNote:
-      "Original illustration. It is not a portrait of Mohamed Salah and must not be presented as a photograph of him.",
+      "Original illustration. It is not a portrait of a real player and must not be presented as a photograph of one.",
     nicheNote:
       "Football thumbnails that win for a small channel are usually one face and two or three words. FutbolKing's own hits followed that. The later red multi-face template did not. These variants keep one subject, large type that still reads on a phone, and no crest. Curiosity comes from the words, not from a misleading claim.",
     handover: "Finals follow the concept you favour. Same single subject. Do not add a second face to make it louder.",
@@ -346,37 +346,28 @@ export function thumbnailDirection(topic: TopicCandidate, phase: "concepts" | "f
 }
 
 export function buildMetadata(script: ScriptContent, topic: TopicCandidate): MetadataContent {
+  const names = topic.mustName.filter((name) => name.trim().length > 1);
   const titles = [
-    { text: topic.title, recommended: true, note: "Names the player and the club. States the story." },
+    { text: topic.title, recommended: true, note: "The approved idea. Names the subject of the film." },
     {
-      text: "Mohamed Salah and the Transfer Liverpool Had to Wait For",
+      text: names.length ? `${names[0]}: ${topic.logline.slice(0, 70)}` : topic.logline.slice(0, 80),
       recommended: false,
-      note: "Same facts, quieter.",
-    },
-    {
-      text: "Liverpool Lost Mohamed Salah in 2014. They Went Back.",
-      recommended: false,
-      note: "Short, both names present.",
-    },
-    {
-      text: "The Chelsea Spell That Mohamed Salah Had to Survive",
-      recommended: false,
-      note: "Use only if the Chelsea angle was the approved topic. Still names him.",
+      note: "Same story, shorter.",
     },
   ];
   let seconds = 0;
   const coldWords = countWords(script.coldOpen);
   const chapters = [
-    { seconds: 0, label: "The week Liverpool lost him" },
+    { seconds: 0, label: script.chapters[0]?.title || "Cold open" },
     ...script.chapters.map((chapter) => {
-      seconds += programmeSeconds(coldWords / script.chapters.length + countWords(chapter.narration), script.targetWpm);
+      seconds += programmeSeconds(coldWords / Math.max(1, script.chapters.length) + countWords(chapter.narration), script.targetWpm);
       return { seconds, label: chapter.title };
     }),
   ];
   const description = [
-    "Liverpool wanted Mohamed Salah in January 2014. Chelsea signed him instead. On 22 June 2017, Roma announced that Liverpool had agreed to bring him to Anfield.",
+    script.coldOpen.trim(),
     "",
-    "This is that wait. One story, told slowly. No invented quotes. No television audio.",
+    "One story, told slowly. No invented quotes. No television audio.",
     "",
     "Chapters",
     ...chapters.map((chapter) => `${formatChapter(chapter.seconds)} ${chapter.label}`),
@@ -388,34 +379,23 @@ export function buildMetadata(script: ScriptContent, topic: TopicCandidate): Met
     "",
     "FutbolKing.",
   ].join("\n");
+  const tags = [...names, "football story", "FutbolKing"].filter((tag, index, all) => all.indexOf(tag) === index);
   return {
     titles,
     description,
-    tags: [
-      "Mohamed Salah",
-      "Liverpool",
-      "Chelsea",
-      "Roma",
-      "Salah transfer",
-      "football story",
-      "Premier League",
-      "Jürgen Klopp",
-      "FutbolKing",
-    ],
-    hashtags: ["#MohamedSalah", "#Liverpool", "#FootballStory"],
+    tags,
+    hashtags: ["#FootballStory", ...names.slice(0, 2).map((name) => `#${name.replace(/[^A-Za-z0-9]/g, "")}`)].filter((tag) => tag.length > 1),
     chapters,
     publishing: {
       when: "A Thursday or a Sunday evening, when the channel's own viewers are already on YouTube. Not in the hour after a live match, when the film will be mistaken for news.",
-      firstComment:
-        "The Roma statement of 22 June 2017 is the document for the fee. If a pound figure in the comments disagrees, it probably is a translation. Post the link, do not argue from memory.",
-      endScreen: "Point at the Raphinha origin film or the Yamal Bernabéu film. Same shape. Do not point at a tactics upload.",
-      communityPost:
-        "One still from the approved thumbnail, the title in full, and the line: Liverpool lost him in 2014. The rest of the story is on the film.",
+      firstComment: "Post the source link from the description. Do not argue a fee from memory.",
+      endScreen: "Point at another story film on the channel. Do not point at a tactics upload.",
+      communityPost: `One still from the approved thumbnail, and the title in full: ${topic.title}`,
       doNot: [
         "Do not upload from this studio. There is no publish button, on purpose.",
         "Do not add pundit audio under the commentary.",
         "Do not speed the voice up in YouTube's editor.",
-        "Do not use a photograph of Salah unless you hold the licence.",
+        "Do not use a photograph of a real player unless you hold the licence.",
       ],
     },
     licensing: {
