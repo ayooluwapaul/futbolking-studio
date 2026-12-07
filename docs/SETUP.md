@@ -64,8 +64,9 @@ The narration is a local British voice in mock mode. It is there so you can hear
    - `ELEVENLABS_API_KEY`, from [elevenlabs.io](https://elevenlabs.io/). The model defaults to `eleven_v4`. Leave the voice id as the stock British voice, or pick another stock voice. Do not upload a recording of a real commentator. The studio sends the house name list as a pronunciation dictionary.
    - `OPENAI_API_KEY`, from [platform.openai.com/api-keys](https://platform.openai.com/api-keys), for GPT Image 2.6 Sunburst thumbnails. `FAL_KEY` from [fal.ai/dashboard/keys](https://fal.ai/dashboard/keys) is the alternative, including Ideogram 4.6 if you set `STUDIO_IMAGE_MODEL=ideogram-4.6`.
    - `XAI_API_KEY`, from [console.x.ai](https://console.x.ai/), for two six-second Grok Imagine clips in a full live cut. Without it, the editor still cuts the film, from title cards, and says the video model was not called.
-3. Stop the studio with Ctrl+C and start it again.
-4. On **New production**, choose **Live providers**. A live job with no language-model key is refused, with a message that says what to set. Mock jobs ignore the keys, so the demo cannot spend money by accident.
+3. Set `STUDIO_MODE=live` in `.env.local` if new productions should open on the live providers. `./studio.sh` does not force mock over that file. Leave it unset, or set `mock`, and new productions stay local.
+4. Stop the studio with Ctrl+C and start it again.
+5. The home page lists the key names it can see, never the values, and the effective mode. **New production** opens on that mode. A job that was already mock stays mock. Open a live copy with **Start a live version of this brief**. A live job with no language-model key is refused, with a message that says what to set.
 
 A local model works too. If Ollama is running, set `LLM_BASE_URL=http://127.0.0.1:11434/v1` and `STUDIO_LLM_MODEL` to the model you pulled. That path is the lower-cost option in [COSTS.md](COSTS.md).
 

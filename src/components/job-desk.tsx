@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { money, waitingFor, when } from "@/lib/utils";
@@ -38,7 +39,24 @@ const STATUS_WORD: Record<string, string> = {
   cancelled: "Cancelled",
 };
 
+const STEPS: { id: string; key: StageKey; label: string; anchor: string }[] = [
+  { id: "research", key: "research", label: "Research", anchor: "stage-panel" },
+  { id: "topic", key: "topic", label: "Topic", anchor: "stage-panel" },
+  { id: "script", key: "script", label: "Script", anchor: "stage-panel" },
+  { id: "fact-check", key: "script", label: "Fact-check", anchor: "fact-check" },
+  { id: "voice", key: "audio", label: "Voice", anchor: "stage-panel" },
+  { id: "storyboard", key: "storyboard", label: "Storyboard", anchor: "stage-panel" },
+  { id: "clips", key: "clips", label: "Clips", anchor: "stage-panel" },
+  { id: "edit", key: "video", label: "Edit", anchor: "stage-panel" },
+  { id: "thumbnails", key: "thumbnail_concepts", label: "Thumbnails", anchor: "stage-panel" },
+  { id: "final-posters", key: "thumbnail", label: "Final posters", anchor: "stage-panel" },
+  { id: "metadata", key: "metadata", label: "Metadata", anchor: "stage-panel" },
+  { id: "qa", key: "qa", label: "QA", anchor: "stage-panel" },
+  { id: "package", key: "package", label: "Package", anchor: "stage-panel" },
+];
+
 export function JobDesk({ id }: { id: string }) {
+  const router = useRouter();
   const [job, setJob] = useState<JobState | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [missing, setMissing] = useState(false);
@@ -53,6 +71,7 @@ export function JobDesk({ id }: { id: string }) {
   const [viewVersion, setViewVersion] = useState<number | null>(null);
   const [panel, setPanel] = useState<"revise" | "reject" | null>(null);
   const [booted, setBooted] = useState(false);
+  const [stepFocus, setStepFocus] = useState("research");
 
   async function load() {
     const response = await fetch(`/api/jobs/${id}`, { cache: "no-store" });
@@ -86,8 +105,16 @@ export function JobDesk({ id }: { id: string }) {
 
   const firstWaiting = job?.stages ? STAGE_KEYS.find((key) => job.stages[key].status === "awaiting_approval") : undefined;
   useEffect(() => {
+    const requested = new URLSearchParams(window.location.search).get("stage");
+    if (requested && (STAGE_KEYS as readonly string[]).includes(requested)) {
+      setSelected(requested as StageKey);
+      setStepFocus(requested === "script" ? "script" : requested);
+      setBooted(true);
+      return;
+    }
     if (booted || !firstWaiting) return;
     setSelected(firstWaiting);
+    setStepFocus(firstWaiting);
     setBooted(true);
   }, [booted, firstWaiting]);
 
@@ -146,7 +173,10 @@ export function JobDesk({ id }: { id: string }) {
     setPanel(null);
     setFeedback("");
     const next = STAGE_KEYS.find((key) => payload.stages[key].status === "awaiting_approval");
-    if (next && body.action === "approve") setSelected(next);
+    if (next && body.action === "approve") {
+      setSelected(next);
+      setStepFocus(next);
+    }
   }
 
   return (
@@ -176,30 +206,83 @@ export function JobDesk({ id }: { id: string }) {
       </div>
       <p className="mt-2 text-sm text-muted">
         {money(estimated)} quality-first estimate · {money(charged)} charged
-        {job.job.mode === "mock" ? " · mock mode does not bill a provider" : ""}. Updated {when(job.job.updatedAt)}.
+        {job.job.mode === "mock" ? " · this job is mock and stays mock" : " · this job is live"}. Updated {when(job.job.updatedAt)}.
       </p>
+      {job.job.mode === "mock" && (
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-gold/40 bg-gold/10 px-4 py-3 text-sm">
+          <p>This production is mock. It will not start using API keys. Open a separate live job if you want the providers.</p>
+          <Button
+            size="sm"
+            disabled={busy}
+            onClick={() => {
+              setBusy(true);
+              void fetch("/api/jobs", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({ brief: job.job.brief, title: job.job.title, demo: job.job.demo, mode: "live" }),
+              })
+                .then(async (response) => {
+                  const body = await response.json();
+                  if (!response.ok) {
+                    setError(body.error ?? "The live production could not be opened.");
+                    setBusy(false);
+                    return;
+                  }
+                  router.push(`/jobs/${body.job.id}`);
+                })
+                .catch(() => {
+                  setError("The live production could not be opened.");
+                  setBusy(false);
+                });
+            }}
+          >
+            Start a live version of this brief
+          </Button>
+        </div>
+      )}
 
-      <div className="mt-6 flex gap-2 overflow-x-auto pb-2">
-        {STAGE_KEYS.map((key) => {
-          const item = job.stages[key];
-          const active = key === selected;
+      {firstWaiting && (
+        <a
+          href="#gate-decision"
+          className="sticky top-16 z-20 mt-4 block rounded-2xl border border-gold bg-ink px-4 py-3 text-sm text-gold"
+          onClick={(event) => {
+            event.preventDefault();
+            setSelected(firstWaiting);
+            setStepFocus(firstWaiting);
+            requestAnimationFrame(() => document.getElementById("gate-decision")?.scrollIntoView({ behavior: "smooth", block: "start" }));
+          }}
+        >
+          Current gate: {STAGE_LABEL[firstWaiting]} — needs your decision
+        </a>
+      )}
+
+      <ol className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
+        {STEPS.map((step) => {
+          const item = job.stages[step.key];
+          const active = stepFocus === step.id;
           return (
-            <button
-              key={key}
-              onClick={() => setSelected(key)}
-              className={`min-w-36 rounded-2xl border px-3 py-2 text-left ${active ? "border-gold bg-gold/10" : "border-line bg-panel"}`}
-            >
-              <span className="block text-[11px] uppercase tracking-[0.14em] text-muted">{STAGE_LABEL[key]}</span>
-              <span className={`text-sm ${item.status === "awaiting_approval" ? "text-gold" : item.status === "failed" ? "text-clay" : "text-paper"}`}>
-                {STATUS_WORD[item.status] ?? item.status}
-              </span>
-            </button>
+            <li key={step.id}>
+              <button
+                type="button"
+                onClick={() => {
+                  setSelected(step.key);
+                  setStepFocus(step.id);
+                  requestAnimationFrame(() => document.getElementById(step.anchor)?.scrollIntoView({ behavior: "smooth", block: "start" }));
+                }}
+                className={`h-full w-full rounded-2xl border px-3 py-2 text-left ${active ? "border-gold bg-gold/10" : "border-line bg-panel"}`}
+              >
+                <span className="block text-[11px] uppercase tracking-[0.14em] text-muted">{step.label}</span>
+                <span className={`text-sm ${item.status === "awaiting_approval" ? "text-gold" : item.status === "failed" ? "text-clay" : "text-paper"}`}>
+                  {STATUS_WORD[item.status] ?? item.status}
+                </span>
+              </button>
+            </li>
           );
         })}
-      </div>
+      </ol>
 
       <div className="mt-4 grid gap-4 lg:grid-cols-[minmax(0,1fr)_280px]">
-        <section className="rounded-3xl border border-line bg-panel/80 p-4 sm:p-6">
+        <section id="stage-panel" className="rounded-3xl border border-line bg-panel/80 p-4 sm:p-6">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 className="font-serif text-2xl">{STAGE_LABEL[selected]}</h2>
@@ -258,7 +341,7 @@ export function JobDesk({ id }: { id: string }) {
           {versions.length > 1 && version && <Compare id={id} selected={selected} current={version} previous={versions.filter((item) => item.version < version.version).at(-1) ?? null} />}
 
           {stage.status === "awaiting_approval" && (
-            <div className="mt-6 border-t border-line pt-4">
+            <div id="gate-decision" className="mt-6 scroll-mt-28 border-t border-line pt-4">
               {selected === "qa" && qaFailed && (
                 <label className="mb-3 block text-sm">
                   Override reason, if you are approving a failed check
@@ -472,7 +555,7 @@ function Preview({
         </p>
         <p className="text-muted">{content.handover}</p>
         {content.factCheck && (
-          <div className="rounded-2xl border border-line px-4 py-3">
+          <div id="fact-check" className="scroll-mt-28 rounded-2xl border border-line px-4 py-3">
             <p className={content.factCheck.verdict === "fail" ? "text-clay" : "text-olive"}>
               Fact-check ({content.factCheck.model}): {content.factCheck.verdict}
             </p>
