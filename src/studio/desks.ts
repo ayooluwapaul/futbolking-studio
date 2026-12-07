@@ -1,4 +1,5 @@
 import { buildMetadata, buildStoryboard, thumbnailDirection } from "./content";
+import { extractJson } from "./model-json";
 import type { MetadataContent, ScriptContent, Shot, StoryboardContent, ThumbnailContent, TopicCandidate } from "./types";
 
 export function researchPrompt(brief: string, web: string, feedback: string | null): string {
@@ -220,10 +221,5 @@ function cleanShot(shot: Shot, index: number): Shot {
 }
 
 function readObject(text: string): object {
-  const start = text.indexOf("{");
-  const end = text.lastIndexOf("}");
-  if (start < 0 || end <= start) throw new Error("The model did not return a JSON object.");
-  const parsed = JSON.parse(text.slice(start, end + 1)) as unknown;
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("The model did not return a JSON object.");
-  return parsed;
+  return extractJson(text) as object;
 }

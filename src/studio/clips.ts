@@ -1,3 +1,4 @@
+import { extractJson } from "./model-json";
 import type { ClipRisk, SourcedClip, StoryboardContent } from "./types";
 
 export type ClipQuery = {
@@ -81,10 +82,7 @@ export function queriesFromStoryboard(board: StoryboardContent): ClipQuery[] {
 }
 
 export function normaliseClipQueries(text: string): ClipQuery[] {
-  const start = text.indexOf("{");
-  const end = text.lastIndexOf("}");
-  if (start < 0 || end <= start) throw new Error("Clip search JSON was missing.");
-  const parsed = JSON.parse(text.slice(start, end + 1)) as { queries?: { beat?: string; query?: string; kind?: string }[] };
+  const parsed = extractJson(text) as { queries?: { beat?: string; query?: string; kind?: string }[] };
   const queries = (parsed.queries ?? [])
     .map((item) => ({
       beat: String(item.beat ?? "beat"),

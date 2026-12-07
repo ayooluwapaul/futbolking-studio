@@ -1,3 +1,4 @@
+import { parseModelJson } from "./model-json";
 import type { FetchLike } from "./providers";
 import { filterHits, type TrendHit } from "./trends";
 
@@ -105,10 +106,12 @@ async function grok(fetchImpl: FetchLike, focus: string, since: Date, now: Date)
   if (!response.ok) throw new Error(`Grok returned ${response.status}.`);
   const body = (await response.json()) as { choices?: { message?: { content?: string } }[] };
   const text = body.choices?.[0]?.message?.content ?? "";
-  const start = text.indexOf("{");
-  const end = text.lastIndexOf("}");
-  if (start < 0 || end <= start) return [];
-  const parsed = JSON.parse(text.slice(start, end + 1)) as { posts?: { title?: string; url?: string; publishedAt?: string; text?: string }[] };
+  let parsed: { posts?: { title?: string; url?: string; publishedAt?: string; text?: string }[] };
+  try {
+    parsed = parseModelJson(text) as { posts?: { title?: string; url?: string; publishedAt?: string; text?: string }[] };
+  } catch {
+    return [];
+  }
   return (parsed.posts ?? []).flatMap((post) => {
     if (!post.url || !post.publishedAt) return [];
     return [{ publisher: "X", title: post.title || post.text || "X post", url: post.url, publishedAt: post.publishedAt, text: post.text ?? "", origin: "x" as const }];

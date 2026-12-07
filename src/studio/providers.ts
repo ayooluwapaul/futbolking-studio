@@ -199,6 +199,138 @@ export function assertLiveCredentials() {
 
 type ChatResult = { text: string; usage: Usage };
 
+/** 8–12 ideas with sources and subjects run past 8,000 tokens. 16,000 leaves room for the list. */
+export const TREND_MAX_OUTPUT_TOKENS = 16000;
+
+function maxOutputTokens(kind: string): number {
+  if (kind === "trends") return TREND_MAX_OUTPUT_TOKENS;
+  if (kind === "script" || kind === "script-revision") return 12000;
+  return 8000;
+}
+
+const TREND_JSON_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  required: ["ideas"],
+  properties: {
+    ideas: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["id", "title", "hook", "whyNow", "breakdown", "shelfLife", "confidence", "sources", "subjects", "breakout"],
+        properties: {
+          id: { type: "string" },
+          title: { type: "string" },
+          hook: { type: "string" },
+          whyNow: { type: "string" },
+          shelfLife: { type: "string", enum: ["days", "weeks", "evergreen"] },
+          confidence: { type: "string" },
+          breakout: { type: "string" },
+          breakdown: {
+            type: "object",
+            additionalProperties: false,
+            required: ["momentum", "recency", "demand", "fit", "evergreen", "rights", "reach"],
+            properties: {
+              momentum: { type: "number" },
+              recency: { type: "number" },
+              demand: { type: "number" },
+              fit: { type: "number" },
+              evergreen: { type: "number" },
+              rights: { type: "number" },
+              reach: { type: "number" },
+            },
+          },
+          sources: {
+            type: "array",
+            items: {
+              type: "object",
+              additionalProperties: false,
+              required: ["publisher", "title", "url", "publishedAt"],
+              properties: {
+                publisher: { type: "string" },
+                title: { type: "string" },
+                url: { type: "string" },
+                publishedAt: { type: "string" },
+              },
+            },
+          },
+          subjects: {
+            type: "array",
+            items: {
+              type: "object",
+              additionalProperties: false,
+              required: ["name", "kind", "role", "breakout"],
+              properties: {
+                name: { type: "string" },
+                kind: { type: "string", enum: ["club", "nation", "league", "competition", "player", "manager"] },
+                role: { type: "string", enum: ["primary", "opponent", "linked"] },
+                breakout: { type: "string" },
+              },
+            },
+          },
+        },
+      },
+    },
+  },
+} as const;
+
+const GEMINI_TREND_SCHEMA = {
+  type: "OBJECT",
+  properties: {
+    ideas: {
+      type: "ARRAY",
+      items: {
+        type: "OBJECT",
+        properties: {
+          id: { type: "STRING" },
+          title: { type: "STRING" },
+          hook: { type: "STRING" },
+          whyNow: { type: "STRING" },
+          shelfLife: { type: "STRING" },
+          confidence: { type: "STRING" },
+          breakdown: {
+            type: "OBJECT",
+            properties: {
+              momentum: { type: "NUMBER" },
+              recency: { type: "NUMBER" },
+              demand: { type: "NUMBER" },
+              fit: { type: "NUMBER" },
+              evergreen: { type: "NUMBER" },
+              rights: { type: "NUMBER" },
+              reach: { type: "NUMBER" },
+            },
+          },
+          sources: {
+            type: "ARRAY",
+            items: {
+              type: "OBJECT",
+              properties: {
+                publisher: { type: "STRING" },
+                title: { type: "STRING" },
+                url: { type: "STRING" },
+                publishedAt: { type: "STRING" },
+              },
+            },
+          },
+          subjects: {
+            type: "ARRAY",
+            items: {
+              type: "OBJECT",
+              properties: {
+                name: { type: "STRING" },
+                kind: { type: "STRING" },
+                role: { type: "STRING" },
+                breakout: { type: "STRING" },
+              },
+            },
+          },
+        },
+      },
+    },
+  },
+};
+
 export async function completeText(config: ProviderConfig, system: string, user: string, kind: string): Promise<ChatResult> {
   if (config.mode === "mock") {
     return { text: "", usage: mockLlmUsage(kind) };
@@ -228,17 +360,30 @@ async function anthropic(config: ProviderConfig, system: string, user: string, k
     },
     body: JSON.stringify({
       model,
-      max_tokens: 8000,
+      max_tokens: maxOutputTokens(kind),
       system,
       messages: [{ role: "user", content: user }],
+      ...(kind === "trends"
+        ? {
+            tools: [
+              {
+                name: "record_ideas",
+                description: "Record the football video ideas as JSON.",
+                input_schema: TREND_JSON_SCHEMA,
+              },
+            ],
+            tool_choice: { type: "tool", name: "record_ideas" },
+          }
+        : {}),
     }),
   });
   if (!response.ok) throw new Error(`Anthropic returned ${response.status}.`);
   const body = (await response.json()) as {
-    content?: { text?: string }[];
+    content?: { type?: string; text?: string; input?: unknown }[];
     usage?: { input_tokens?: number; output_tokens?: number };
   };
-  const text = body.content?.map((part) => part.text ?? "").join("\n") ?? "";
+  const tool = body.content?.find((part) => part.type === "tool_use" && part.input);
+  const text = tool?.input ? JSON.stringify(tool.input) : body.content?.map((part) => part.text ?? "").join("\n") ?? "";
   const inputTokens = body.usage?.input_tokens ?? 0;
   const outputTokens = body.usage?.output_tokens ?? 0;
   return {
@@ -262,7 +407,10 @@ async function gemini(config: ProviderConfig, system: string, user: string, kind
       body: JSON.stringify({
         systemInstruction: { parts: [{ text: system }] },
         contents: [{ role: "user", parts: [{ text: user }] }],
-        generationConfig: { maxOutputTokens: 8000 },
+        generationConfig: {
+          maxOutputTokens: maxOutputTokens(kind),
+          ...(kind === "trends" ? { responseMimeType: "application/json", responseSchema: GEMINI_TREND_SCHEMA } : {}),
+        },
       }),
     },
   );
@@ -307,10 +455,19 @@ async function openaiCompatible(
     headers,
     body: JSON.stringify({
       model,
+      max_tokens: maxOutputTokens(kind),
       messages: [
         { role: "system", content: system },
         { role: "user", content: user },
       ],
+      ...(kind === "trends" && (base.includes("openai.com") || base.includes("x.ai"))
+        ? {
+            response_format: {
+              type: "json_schema",
+              json_schema: { name: "trend_ideas", strict: true, schema: TREND_JSON_SCHEMA },
+            },
+          }
+        : {}),
     }),
   });
   if (!response.ok) throw new Error(`Language model returned ${response.status}.`);
@@ -508,13 +665,6 @@ function usageFor(kind: string, provider: string, model: string, inputTokens: nu
       ? `Live call, ${kind}. Estimate from the published list price, not an invoice.`
       : `Live call, ${kind}, on ${model}. This model is not in the price table, so the estimate is $0 rather than a made-up rate.`,
   };
-}
-
-export function extractJson(text: string): unknown {
-  const start = text.indexOf("{");
-  const end = text.lastIndexOf("}");
-  if (start < 0 || end <= start) throw new Error("The model did not return a JSON object.");
-  return JSON.parse(text.slice(start, end + 1));
 }
 
 function round(n: number): number {
