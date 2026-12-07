@@ -121,6 +121,9 @@ describe("live topic from trend scout", () => {
     for (const clip of clips.clips) {
       await app.act(created.job.id, { action: "decide_clip", stage: "clips", clipId: clip.id, clipDecision: "approve", actor: "Owner" });
     }
+    for (const photo of (clips as { photos?: { id: string }[] }).photos ?? []) {
+      await app.act(created.job.id, { action: "decide_photo", stage: "clips", photoId: photo.id, photoDecision: "reject", actor: "Owner" });
+    }
     await app.act(created.job.id, { action: "approve", stage: "clips", actor: "Owner" });
     state = await settle(app, created.job.id, "thumbnail");
     expect(version<ThumbnailContent>(state, "thumbnail").likenessNote.toLowerCase()).not.toContain("salah");

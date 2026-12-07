@@ -334,6 +334,9 @@ export function JobDesk({ id }: { id: string }) {
                 setFavouriteId={setFavouriteId}
                 canDecide={selected === "clips" && (stage.status === "awaiting_approval" || stage.status === "approved")}
                 onDecideClip={(clipId, clipDecision) => act({ action: "decide_clip", clipId, clipDecision })}
+                onDecidePhoto={(photoId, photoDecision) => act({ action: "decide_photo", photoId, photoDecision })}
+                canChangeMusic={selected === "video" && stage.status === "awaiting_approval"}
+                onDifferentTrack={() => act({ action: "regenerate", feedback: "skip-music" })}
               />
             ) : (
               <p className="text-muted">Nothing here yet. Earlier gates still have to be approved.</p>
@@ -545,6 +548,9 @@ function Preview({
   setFavouriteId,
   canDecide,
   onDecideClip,
+  onDecidePhoto,
+  canChangeMusic,
+  onDifferentTrack,
 }: {
   id: string;
   selected: StageKey;
@@ -554,6 +560,9 @@ function Preview({
   setFavouriteId: (value: string) => void;
   canDecide: boolean;
   onDecideClip: (clipId: string, clipDecision: "approve" | "reject") => void;
+  onDecidePhoto: (photoId: string, photoDecision: "approve" | "reject") => void;
+  canChangeMusic: boolean;
+  onDifferentTrack: () => void;
 }) {
   const asset = (kind: string) => version.assets.find((item) => item.kind === kind);
   if (selected === "research") {
@@ -654,6 +663,25 @@ function Preview({
           </ul>
         )}
         <p className="text-muted">{content.voiceNote}</p>
+        {(content.pacing ?? []).length > 0 && (
+          <ul className="text-muted">
+            {content.pacing!.map((mark) => (
+              <li key={mark.id}>
+                {mark.kind}: {mark.label}
+              </li>
+            ))}
+          </ul>
+        )}
+        {(content.calls ?? []).length > 0 && (
+          <ul>
+            {content.calls!.map((call) => (
+              <li key={call.text}>
+                Call line: “{call.text}” · stability {call.stability} · style {call.style}
+                {call.voiceId ? ` · voice ${call.voiceId}` : ""}
+              </li>
+            ))}
+          </ul>
+        )}
         {file && <audio controls src={`/api/jobs/${id}/assets/${file.path}`} preload="metadata" />}
         {file && (
           <a className="text-accent" href={`/api/jobs/${id}/assets/${file.path}?download=1`}>
@@ -735,6 +763,44 @@ function Preview({
             </article>
           ))}
         </div>
+        {(content.photos ?? []).length > 0 && (
+          <div className="grid gap-4">
+            <h3 className="font-serif text-xl">Commons stills</h3>
+            <p className="text-muted">Only a photo you approve is used. A mock stand-in is not a Commons download.</p>
+            {(content.photos ?? []).map((photo) => (
+              <article key={photo.id} className="rounded-2xl border border-line p-3">
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <h3 className="font-serif text-xl">{photo.subject}</h3>
+                  <span>{photo.decision}</span>
+                </div>
+                <p className="mt-1">{photo.credit}</p>
+                <p className="mt-1 text-muted">
+                  {photo.licence}
+                  {photo.pageUrl ? (
+                    <>
+                      {" "}
+                      ·{" "}
+                      <a className="text-accent" href={photo.pageUrl} target="_blank" rel="noreferrer">
+                        File page
+                      </a>
+                    </>
+                  ) : null}
+                </p>
+                <img className="mt-3 w-full rounded-xl" src={`/api/jobs/${id}/assets/${photo.file}`} alt={photo.credit} />
+                {canDecide && (
+                  <div className="mt-3 flex gap-2">
+                    <Button size="sm" disabled={photo.decision === "approve"} onClick={() => onDecidePhoto(photo.id, "approve")}>
+                      Approve photo
+                    </Button>
+                    <Button size="sm" variant="danger" disabled={photo.decision === "reject"} onClick={() => onDecidePhoto(photo.id, "reject")}>
+                      Reject photo
+                    </Button>
+                  </div>
+                )}
+              </article>
+            ))}
+          </div>
+        )}
         <h3 className="font-serif text-xl">Credits for the description</h3>
         <pre className="whitespace-pre-wrap rounded-2xl bg-ink p-4 text-paper">{content.credits}</pre>
       </div>
@@ -800,6 +866,46 @@ function Preview({
     return (
       <div className="space-y-3 text-sm">
         <p>{content.previewNote}</p>
+        {(content.musicTitle || content.musicCredit) && (
+          <div className="rounded-2xl border border-line px-3 py-2">
+            {content.musicTitle && <p>Track: {content.musicTitle}{content.musicArtist ? ` — ${content.musicArtist}` : ""}</p>}
+            {content.musicSource && <p>Source: {content.musicSource}</p>}
+            {content.musicLicence && (
+              <p>
+                Licence: {content.musicLicence}
+                {content.musicLicenceUrl ? (
+                  <>
+                    {" "}
+                    ·{" "}
+                    <a className="text-accent" href={content.musicLicenceUrl} target="_blank" rel="noreferrer">
+                      deed
+                    </a>
+                  </>
+                ) : null}
+              </p>
+            )}
+            {content.musicSourceUrl && (
+              <p>
+                <a className="text-accent" href={content.musicSourceUrl} target="_blank" rel="noreferrer">
+                  {content.musicSourceUrl}
+                </a>
+              </p>
+            )}
+            {content.musicCredit && <p className="text-muted">{content.musicCredit}</p>}
+            {canChangeMusic && content.musicId && (
+              <Button className="mt-2" size="sm" variant="outline" onClick={onDifferentTrack}>
+                Use a different track
+              </Button>
+            )}
+          </div>
+        )}
+        {(content.photoCredits ?? []).length > 0 && (
+          <ul className="text-muted">
+            {content.photoCredits!.map((line) => (
+              <li key={line}>{line}</li>
+            ))}
+          </ul>
+        )}
         {file && <video controls src={`/api/jobs/${id}/assets/${file.path}`} preload="metadata" />}
         {file && (
           <a className="text-accent" href={`/api/jobs/${id}/assets/${file.path}?download=1`}>

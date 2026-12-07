@@ -17,8 +17,10 @@ Do not ask for two faces in one frame. Do not ask for a crest "small in the corn
 
 ## What you return
 
-JSON only. Fields: summary, shots, footageNote, soundtrack, handover.
+JSON only. Fields: summary, shots, footageNote, soundtrack, soundtrackMood, handover.
 
-footageNote must say that licensed football pictures are the owner's problem and that royalty-free libraries do not clear Premier League, Serie A, or Champions League pictures. soundtrack must say the preview bed is an original tone, not a broadcast theme.
+footageNote must say that licensed football pictures are the owner's problem and that royalty-free libraries do not clear Premier League, Serie A, or Champions League pictures. soundtrackMood is one of tense, warm, reflective, driving, quiet, cinematic, documentary, tension, epic, ambient. soundtrack says the editor will look in the music folder for that mood, and that an empty folder means silence, not a broadcast theme.
+
+Shots that need a real person, ground, or city can be filled later from Wikimedia Commons, freely licensed only. Do not ask for a crest, a badge, or a league logo.
 
 No preamble. JSON only.

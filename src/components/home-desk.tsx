@@ -22,7 +22,7 @@ const FEATURES = [
   },
   {
     title: "The film",
-    copy: "A story and a voice. The pictures do not borrow a crest or a face.",
+    copy: "A paced voice, music you licence, credited Commons stills, and a few original call lines. No crest, and no borrowed commentary.",
     src: "/images/ball-grass.webp",
     alt: "Illustrated football resting on mown grass",
   },
@@ -168,7 +168,7 @@ export function HomeDesk() {
           </article>
         ))}
       </section>
-      <p className="text-xs text-muted">The pictures are original illustrations. No club crests, league marks, or photographs of players.</p>
+      <p className="text-xs text-muted">Illustrations are original. Commons photos are credited and freely licensed. No club crests, league marks, or agency pictures.</p>
 
       {error && <p className="rounded-2xl border border-clay/50 bg-clay/10 px-4 py-3 text-sm">{error}</p>}
       {liveError && <p className="rounded-2xl border border-clay/50 bg-clay/10 px-4 py-3 text-sm">{liveError}</p>}

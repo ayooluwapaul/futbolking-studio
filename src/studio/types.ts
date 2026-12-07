@@ -192,10 +192,17 @@ export type TopicContent = {
   note: string;
 };
 
+export type ScriptBeat = {
+  kind: "narration" | "call";
+  text: string;
+  pauseAfter?: "short" | "medium" | "long";
+};
+
 export type ScriptChapter = {
   id: string;
   title: string;
   narration: string;
+  beats?: ScriptBeat[];
   sources: Source[];
 };
 
@@ -233,6 +240,10 @@ export type AudioContent = {
   sampleRate: number;
   inspiration: string;
   pronunciations: { written: string; spoken: string }[];
+  pacing?: { id: string; where: string; kind: string; label: string }[];
+  calls?: { text: string; voiceId: string; stability: number; style: number }[];
+  chaptersReused?: number;
+  chaptersRecorded?: number;
 };
 
 export type Shot = {
@@ -266,8 +277,24 @@ export type SourcedClip = {
   title: string;
 };
 
+export type CommonsPhoto = {
+  id: string;
+  shot: number;
+  subject: string;
+  file: string;
+  title: string;
+  author: string;
+  licence: string;
+  licenceUrl: string;
+  pageUrl: string;
+  sourceUrl: string;
+  credit: string;
+  decision: ClipDecision;
+};
+
 export type ClipsContent = {
   clips: SourcedClip[];
+  photos?: CommonsPhoto[];
   credits: string;
   trim: { minSeconds: number; maxSeconds: number };
   note: string;
@@ -278,6 +305,7 @@ export type StoryboardContent = {
   shots: Shot[];
   footageNote: string;
   soundtrack: string;
+  soundtrackMood?: string;
   handover: string;
 };
 
@@ -340,6 +368,17 @@ export type VideoContent = {
   footageCleared: false;
   illustrativeClips?: { file: string; seconds: number; model: string }[];
   sourcedClips?: { id: string; file: string; risk: ClipRisk; sourceUrl: string }[];
+  musicNote?: string;
+  musicCredit?: string;
+  musicTitle?: string;
+  musicArtist?: string;
+  musicSource?: string;
+  musicLicence?: string;
+  musicSourceUrl?: string;
+  musicLicenceUrl?: string;
+  musicId?: string;
+  musicSkipped?: string[];
+  photoCredits?: string[];
 };
 
 export type QaCheck = {
@@ -539,7 +578,8 @@ export type ActionName =
   | "cancel"
   | "restart"
   | "retry"
-  | "decide_clip";
+  | "decide_clip"
+  | "decide_photo";
 
 export type ActionInput = {
   action: ActionName;
@@ -554,6 +594,8 @@ export type ActionInput = {
   actor?: string;
   clipId?: string;
   clipDecision?: "approve" | "reject";
+  photoId?: string;
+  photoDecision?: "approve" | "reject";
 };
 
 export class StudioError extends Error {

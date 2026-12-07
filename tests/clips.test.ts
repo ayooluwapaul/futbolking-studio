@@ -46,6 +46,9 @@ async function approveTo(app: Studio, id: string, until: StageKey) {
         const decision = clip.risk === "high" ? "reject" : "approve";
         await app.act(id, { action: "decide_clip", stage: "clips", clipId: clip.id, clipDecision: decision, actor: "Owner" });
       }
+      for (const photo of content.photos ?? []) {
+        await app.act(id, { action: "decide_photo", stage: "clips", photoId: photo.id, photoDecision: "reject", actor: "Owner" });
+      }
     }
     await app.act(id, {
       action: "approve",
@@ -166,6 +169,9 @@ describe("clip rules", () => {
         clipDecision: clip.risk === "high" ? "reject" : "approve",
         actor: "Owner",
       });
+    }
+    for (const photo of content.photos ?? []) {
+      await app.act(id, { action: "decide_photo", stage: "clips", photoId: photo.id, photoDecision: "reject", actor: "Owner" });
     }
     await app.act(id, { action: "approve", stage: "clips", actor: "Owner" });
     const cut = await untilSettled(app, id);

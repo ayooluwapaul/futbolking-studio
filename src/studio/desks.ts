@@ -1,4 +1,5 @@
 import { buildMetadata, buildStoryboard, thumbnailDirection } from "./content";
+import { moodFromSoundtrack } from "./music";
 import { extractJson } from "./model-json";
 import type { MetadataContent, ScriptContent, Shot, StoryboardContent, ThumbnailContent, TopicCandidate } from "./types";
 
@@ -115,7 +116,11 @@ export function normaliseStoryboard(text: string, script: ScriptContent): Storyb
     summary: typeof parsed.summary === "string" && parsed.summary.trim() ? parsed.summary.trim() : fallback.summary,
     shots,
     footageNote: fallback.footageNote,
-    soundtrack: fallback.soundtrack,
+    soundtrack: typeof parsed.soundtrack === "string" && parsed.soundtrack.trim() ? parsed.soundtrack.trim() : fallback.soundtrack,
+    soundtrackMood: moodFromSoundtrack(
+      typeof parsed.soundtrack === "string" ? parsed.soundtrack : fallback.soundtrack,
+      typeof parsed.soundtrackMood === "string" ? parsed.soundtrackMood : fallback.soundtrackMood,
+    ),
     handover: typeof parsed.handover === "string" ? parsed.handover : fallback.handover,
   };
 }

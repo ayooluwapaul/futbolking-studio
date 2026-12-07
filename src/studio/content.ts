@@ -108,7 +108,7 @@ const COLD_OPEN = `January 2014. A winger in Basel has become impossible to igno
 
 Hold the picture on that week. Not on the goals that come later. Not on the shirts in the Kop. This story starts on the day Liverpool lost him.
 
-What follows is one story, told at a speaking pace, with the facts kept where you can check them. Where a conversation was never published, this film will not invent the sentence and pretend a man said it. The feeling of being wanted, and then of being spare, does not need a counterfeit quotation.`;
+What follows is one story, told at a speaking pace, with the facts kept where you can check them. [pause:long] Where a conversation was never published, this film will not invent the sentence and pretend a man said it. The feeling of being wanted, and then of being spare, does not need a counterfeit quotation.`;
 
 const CHAPTERS: { id: string; title: string; narration: string }[] = [
   {
@@ -131,7 +131,7 @@ He debuted on 8 February 2014, off the bench in a win over Newcastle. On 22 Marc
 
 This is the cold middle of the story, and it has to be told slowly. A footballer who is not picked does not get a villain's theme. He gets a Tuesday. He trains. He waits for a shirt number that is technically his. He watches a tie from a seat that is in the stadium and not in the game. Chelsea were not a monster invented for this script. They were a champion club with a queue of wingers, and Salah stood at the back of that queue.
 
-Say this chapter out loud before you lock it. The house pace is between one hundred and sixty-five and one hundred and eighty words a minute. The hits on this channel lived in that range. The videos that came after were pushed toward two hundred words a minute, and the hurry showed. Emptiness is not created by speeding the voice until the silence disappears. Leave the gap. Let the bench be a bench.
+Say this chapter out loud before you lock it. The house pace is between one hundred and sixty-five and one hundred and eighty words a minute. The hits on this channel lived in that range. The videos that came after were pushed toward two hundred words a minute, and the hurry showed. Emptiness is not created by speeding the voice until the silence disappears. Leave the gap. [pause:medium] Let the bench be a bench. [call]And the shirt stays on the peg.[/call]
 
 There is no broadcast clip under this narration. No pundit from a television studio, no rights-bearing commentary, no lifted interview. If a picture of that season is used later, it will be because the owner holds a licence, not because a model found a file on the internet.`,
   },
@@ -318,7 +318,8 @@ export function buildStoryboard(script: ScriptContent): StoryboardContent {
     footageNote:
       "Licensed football footage is the owner's problem, not the model's. This storyboard marks every archive shot as uncleared. The assembled preview does not use them. Royalty-free libraries do not clear Premier League, Serie A or Champions League pictures.",
     soundtrack:
-      "Under the voice, the preview uses a quiet original tone written in the studio. It is not a sports-library track and it is not a broadcast theme. A cinematic score, if you want one, is a licence you buy and drop in yourself.",
+      "Soundtrack mood: reflective. The editor looks in the music folder for a track with that mood, ducks it under the voice, and lets it rise in the gaps. An empty folder means a live cut has no music. It is not a broadcast theme.",
+    soundtrackMood: "reflective",
     handover: script.handover,
   };
 }
@@ -402,7 +403,7 @@ export function buildMetadata(script: ScriptContent, topic: TopicCandidate): Met
       script: "Original narration commissioned for FutbolKing. Sources listed. No quotations invented for real people.",
       voice: "Original voice-over. In mock mode it is a local British voice, not a clone of a broadcaster. In live mode it is an ElevenLabs stock voice, inspired by documentary delivery and not a copy of a named commentator.",
       broadcastAudio: false,
-      music: "The picture cut has a quiet original tone under the voice, composed for this studio. It is not a library track. Anything more musical has to be licensed by you.",
+      music: "Music comes from the tracks the owner put in the music folder, with the licence they declare. If that folder is empty, a live cut has no music. The owner is responsible for the licence.",
       thumbnails: "Original illustrations with one figure and two or three words. No league marks, no club crests, no photoreal face.",
       footageCleared: false,
       footage:

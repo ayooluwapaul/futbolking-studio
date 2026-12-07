@@ -10,8 +10,17 @@ export function tokenize(text: string): string[] {
   return text.match(/[A-Za-z0-9]+(?:['’-][A-Za-z0-9]+)*/g) ?? [];
 }
 
+/** Pause markers and call wrappers are not spoken and do not count as words. */
+export function stripPacingMarkers(text: string): string {
+  return text
+    .replace(/\[pause:(?:short|medium|long)\]/gi, " ")
+    .replace(/\[\/?call\]/gi, " ")
+    .replace(/\[(?:short pause|long pause|pause|excited)\]/gi, " ")
+    .replace(/<break\b[^>]*\/?>/gi, " ");
+}
+
 export function countWords(text: string): number {
-  return tokenize(text).length;
+  return tokenize(stripPacingMarkers(text)).length;
 }
 
 export function minutesAt(words: number, wpm = TARGET_WPM): number {
@@ -47,7 +56,7 @@ export function formatClock(totalSeconds: number): string {
 }
 
 export function toVtt(spoken: string, wpm = TARGET_WPM): string {
-  const sentences = spoken
+  const sentences = stripPacingMarkers(spoken)
     .split(/(?<=[.!?])\s+/)
     .map((line) => line.trim())
     .filter(Boolean);

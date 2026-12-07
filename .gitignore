@@ -45,3 +45,9 @@ next-env.d.ts
 /data
 *.wav
 *.mp4
+
+# Tracks the owner licences. The README stays. Do not commit the audio.
+/music/*
+!/music/README.md
+!/music/tracks.example.json
+/music/auto/
