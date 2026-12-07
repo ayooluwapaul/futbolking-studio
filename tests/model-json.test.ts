@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { MAX_TREND_PASSES } from "../src/lib/trends/bigClubs";
 import { askForJson, parseIdeasDocument, parseModelJson } from "../src/studio/model-json";
 import { deskModel, modelVendor } from "../src/studio/models";
-import { TREND_MAX_OUTPUT_TOKENS } from "../src/studio/providers";
+import { anthropicMaxTokens } from "../src/studio/providers";
 import { openStudio } from "../src/studio/studio";
 
 const dirs: string[] = [];
@@ -73,7 +73,9 @@ describe("model JSON", () => {
       expect(calls).toHaveLength(2);
       expect(calls[0]?.body).toContain("record_ideas");
       expect(JSON.parse(calls[0]!.body).tool_choice).toEqual({ type: "auto" });
-      expect(calls[0]?.body).toContain(String(TREND_MAX_OUTPUT_TOKENS));
+      expect(calls[0]?.body).toContain(String(anthropicMaxTokens("trends")));
+      expect(JSON.parse(calls[0]!.body).thinking).toEqual({ type: "adaptive" });
+      expect(JSON.parse(calls[0]!.body).output_config).toEqual({ effort: "medium" });
       const raw = readFileSync(path.join(dataDir, "jobs", "FK-TEST", "debug", "trends-attempt-1.txt"), "utf8");
       expect(raw).toContain("this is not json");
 

@@ -2,7 +2,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { jsonrepair } from "jsonrepair";
 import { z } from "zod";
-import { completeText, type ProviderConfig, type Usage } from "./providers";
+import { completeText, OutputBudgetError, type ProviderConfig, type Usage } from "./providers";
 
 const ideaSchema = z.object({
   id: z.string().optional(),
@@ -100,11 +100,28 @@ export async function askForJson<T>(options: {
   stage: string;
   read: (text: string) => T;
 }): Promise<{ value: T; usages: Usage[] }> {
-  const first = await completeText(options.config, options.system, options.user, options.kind);
+  let first: { text: string; usage: Usage };
+  try {
+    first = await completeText(options.config, options.system, options.user, options.kind);
+  } catch (error) {
+    if (error instanceof OutputBudgetError) {
+      saveDebug(options.dataDir, options.jobId, options.stage, debugBody(error.usage, error.raw));
+      throw error;
+    }
+    throw error;
+  }
+  if (blankModelJson(first.text)) {
+    saveDebug(options.dataDir, options.jobId, options.stage, debugBody(first.usage, first.text));
+    throw new OutputBudgetError(budgetHint(options.kind, first.usage), first.usage, first.text);
+  }
   try {
     return { value: options.read(first.text), usages: [first.usage] };
   } catch (error) {
-    const firstFile = saveDebug(options.dataDir, options.jobId, options.stage, first.text);
+    if (first.usage.stopReason === "max_tokens") {
+      saveDebug(options.dataDir, options.jobId, options.stage, debugBody(first.usage, first.text));
+      throw new OutputBudgetError(budgetHint(options.kind, first.usage), first.usage, first.text);
+    }
+    const firstFile = saveDebug(options.dataDir, options.jobId, options.stage, debugBody(first.usage, first.text));
     const reason = error instanceof Error ? error.message : String(error);
     const repair = await completeText(
       options.config,
@@ -112,10 +129,14 @@ export async function askForJson<T>(options: {
       `The previous output from ${first.usage.provider} / ${first.usage.model} could not be parsed.\nParse error: ${reason}\n\nBroken output:\n${first.text.slice(0, 24000)}\n\nReturn the same information as valid JSON only.`,
       options.kind,
     );
+    if (blankModelJson(repair.text)) {
+      const emptyFile = saveDebug(options.dataDir, options.jobId, options.stage, debugBody(repair.usage, repair.text));
+      throw new Error(`The repair returned no usable JSON. Not using an empty object. Raw response saved to ${firstFile} and ${emptyFile}.`);
+    }
     try {
       return { value: options.read(repair.text), usages: [first.usage, repair.usage] };
     } catch (again) {
-      const secondFile = saveDebug(options.dataDir, options.jobId, options.stage, repair.text);
+      const secondFile = saveDebug(options.dataDir, options.jobId, options.stage, debugBody(repair.usage, repair.text));
       const model = `${repair.usage.provider} / ${repair.usage.model}`;
       const saved = [firstFile, secondFile].join(" and ");
       const detail = again instanceof Error ? again.message : String(again);
@@ -125,6 +146,21 @@ export async function askForJson<T>(options: {
       );
     }
   }
+}
+
+function blankModelJson(text: string): boolean {
+  const trimmed = text.trim();
+  return trimmed.length === 0 || trimmed === "{}" || trimmed === "[]";
+}
+
+function budgetHint(kind: string, usage: Usage): string {
+  const env = kind === "script-revision" ? "STUDIO_SCRIPT_MAX_TOKENS" : `STUDIO_${kind.toUpperCase().replace(/-/g, "_")}_MAX_TOKENS`;
+  return `Claude used its whole output budget thinking; raise ${env} or lower effort. stop_reason=${usage.stopReason ?? "unknown"}. thinking_tokens=${usage.thinkingTokens ?? 0}. output_tokens=${usage.outputTokens}.`;
+}
+
+function debugBody(usage: Usage | undefined, text: string): string {
+  if (!usage) return text;
+  return `stop_reason=${usage.stopReason ?? "unknown"}\nthinking_tokens=${usage.thinkingTokens ?? 0}\noutput_tokens=${usage.outputTokens}\n\n${text}`;
 }
 
 function saveDebug(dataDir: string, jobId: string, stage: string, text: string): string {
