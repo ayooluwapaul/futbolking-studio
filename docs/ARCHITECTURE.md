@@ -32,7 +32,7 @@ Metadata waits until the picture and the thumbnails are approved, so the titles 
 
 | Stage | Desk | What it makes |
 | --- | --- | --- |
-| Trend scout | Scriptwriter | Current football, clustered, then 8–12 story ideas with an estimated viral score. You pick one, and that idea becomes the brief |
+| Trend scout | Scriptwriter | Current football about big clubs, top nations, or major competitions, then 8–12 story ideas with an estimated viral score. A smaller club is offered only if you type it in Focus. You pick one, and that idea becomes the brief |
 | Research | Scriptwriter | The chosen brief, deepened, with citations |
 | Script | Scriptwriter | 12–15 minute narration, then a separate fact-check model before you see it |
 | Audio | Voice-over | Full narration, aimed at 165–180 words a minute, names from a pronunciation dictionary |

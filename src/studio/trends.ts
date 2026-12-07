@@ -1,4 +1,7 @@
-import type { TrendIdea, TrendSource, ViralBreakdown } from "./types";
+import { collectEditorial, viralScore } from "../lib/trends/bigClubs";
+import type { TrendIdea, TrendSource, TrendSubject } from "./types";
+
+export { viralScore };
 
 export type TrendHit = {
   publisher: string;
@@ -35,18 +38,6 @@ export function filterHits(hits: TrendHit[], now: Date, hours: number): TrendHit
   return kept;
 }
 
-export function viralScore(parts: ViralBreakdown): number {
-  const capped = {
-    momentum: clamp(parts.momentum, 25),
-    recency: clamp(parts.recency, 20),
-    demand: clamp(parts.demand, 20),
-    fit: clamp(parts.fit, 15),
-    evergreen: clamp(parts.evergreen, 10),
-    rights: clamp(parts.rights, 10),
-  };
-  return capped.momentum + capped.recency + capped.demand + capped.fit + capped.evergreen + capped.rights;
-}
-
 export function usableIdea(idea: TrendIdea, now: Date, hours: number): boolean {
   const dated = idea.sources.filter((source) => source.url.startsWith("http") && withinWindow(source.publishedAt, now, hours));
   return dated.length >= 2 && idea.title.trim().length > 8 && idea.hook.trim().length > 8;
@@ -58,18 +49,16 @@ export function briefFromIdea(idea: TrendIdea): string {
 }
 
 export function sampleTrends(now = new Date()): { ideas: TrendIdea[]; note: string } {
-  const ideas = SAMPLE.map((item) => {
-    const breakdown = item.breakdown;
-    return {
-      ...item,
-      score: viralScore(breakdown),
-      sample: true,
-      estimateNote: "Sample score for the mock gate. It is an estimate of the shape, not a forecast, and these are not this week's events.",
-    };
-  }).sort((a, b) => b.score - a.score);
+  const prepared = SAMPLE.map((item) => ({
+    ...item,
+    score: viralScore(item.breakdown),
+    sample: true,
+    estimateNote: "Sample score for the mock gate. It is an estimate of the shape, not a forecast, and these are not this week's events.",
+  }));
+  const { ideas } = collectEditorial([prepared], "");
   return {
     ideas,
-    note: `Sample pack generated ${now.toISOString()}. Not a live search. Nothing here claims to have happened in the last few days.`,
+    note: `Sample pack generated ${now.toISOString()}. Not a live search. Nothing here claims to have happened in the last few days. Big clubs and top nations only.`,
   };
 }
 
@@ -85,7 +74,15 @@ export function normaliseIdeas(text: string, allowed: TrendHit[], now: Date, hou
       .filter((source): source is TrendSource => Boolean(source?.url && source.title && source.publishedAt && urls.has(source.url)))
       .filter((source) => withinWindow(source.publishedAt, now, hours));
     if (sources.length < 2 || !raw.title || !raw.hook || !raw.whyNow) continue;
-    const breakdown = raw.breakdown ?? { momentum: 0, recency: 0, demand: 0, fit: 0, evergreen: 0, rights: 0 };
+    const breakdown = {
+      momentum: raw.breakdown?.momentum ?? 0,
+      recency: raw.breakdown?.recency ?? 0,
+      demand: raw.breakdown?.demand ?? 0,
+      fit: raw.breakdown?.fit ?? 0,
+      evergreen: raw.breakdown?.evergreen ?? 0,
+      rights: raw.breakdown?.rights ?? 0,
+      reach: raw.breakdown?.reach ?? 0,
+    };
     const shelf = raw.shelfLife === "days" || raw.shelfLife === "weeks" || raw.shelfLife === "evergreen" ? raw.shelfLife : "weeks";
     ideas.push({
       id: String(raw.id || `idea-${index + 1}`),
@@ -98,16 +95,30 @@ export function normaliseIdeas(text: string, allowed: TrendHit[], now: Date, hou
       confidence: raw.confidence?.trim() || "The sources agree on the event. The score is still an estimate.",
       estimateNote: "This score is an estimate built from the notes above. It is not a guarantee the film will travel.",
       sources,
+      subjects: normaliseSubjects(raw.subjects),
       sample: false,
     });
   }
   return ideas.sort((a, b) => b.score - a.score).slice(0, 12);
 }
 
-function clamp(value: number, max: number): number {
-  if (!Number.isFinite(value)) return 0;
-  return Math.max(0, Math.min(max, Math.round(value)));
+function normaliseSubjects(raw: TrendSubject[] | undefined): TrendSubject[] {
+  if (!Array.isArray(raw)) return [];
+  const kinds = new Set(["club", "nation", "league", "competition", "player", "manager"]);
+  const roles = new Set(["primary", "opponent", "linked"]);
+  return raw.flatMap((subject) => {
+    if (!subject?.name || !kinds.has(subject.kind) || !roles.has(subject.role)) return [];
+    return [{
+      name: subject.name.trim(),
+      kind: subject.kind,
+      role: subject.role,
+      breakout: subject.breakout?.trim() || undefined,
+    }];
+  });
 }
+
+const club = (name: string, role: TrendSubject["role"]): TrendSubject => ({ name, kind: "club", role });
+const player = (name: string): TrendSubject => ({ name, kind: "player", role: "linked" });
 
 const SAMPLE: Omit<TrendIdea, "score" | "sample" | "estimateNote">[] = [
   {
@@ -115,25 +126,36 @@ const SAMPLE: Omit<TrendIdea, "score" | "sample" | "estimateNote">[] = [
     title: "How Liverpool Lost Mohamed Salah to Chelsea, Then Won Him Back",
     hook: "Liverpool wanted him in January 2014. Chelsea signed him. The way back took three years.",
     whyNow: "Sample trigger, not this week's news: Roma announced the Liverpool agreement on 22 June 2017.",
-    breakdown: { momentum: 8, recency: 4, demand: 12, fit: 15, evergreen: 10, rights: 6 },
+    breakdown: { momentum: 8, recency: 4, demand: 12, fit: 15, evergreen: 10, rights: 6, reach: 0 },
     shelfLife: "evergreen",
     confidence: "Both sources are club or broadcaster records of the real transfers. The score is only a sample.",
+    subjects: [club("Liverpool", "primary"), club("Chelsea", "linked"), player("Mohamed Salah")],
     sources: [
       { publisher: "BBC Sport", title: "Mohamed Salah joins Roma on loan from Chelsea", url: "https://www.bbc.com/sport/football/33813366", publishedAt: "2015-08-06T12:00:00.000Z" },
       { publisher: "AS Roma", title: "Roma and Liverpool agree Salah transfer", url: "https://www.asroma.com/en/news/41866/roma-and-liverpool-agree-salah-transfer", publishedAt: "2017-06-22T16:00:00.000Z" },
     ],
   },
   {
-    id: "leicester-2016",
-    title: "How Leicester Won the League Nobody Thought They Could Touch",
-    hook: "A club that had nearly gone down spent the next spring being introduced as champions.",
-    whyNow: "Sample trigger: the title was confirmed on 2 May 2016, when Chelsea could no longer catch them.",
-    breakdown: { momentum: 6, recency: 2, demand: 10, fit: 14, evergreen: 10, rights: 5 },
+    id: "morocco-2022",
+    title: "The Night Morocco Knocked Spain Out of a World Cup",
+    hook: "A side almost nobody had in the last four removed a champion of Europe, and the noise carried past the stadium.",
+    whyNow: "Sample trigger: Morocco beat Spain on penalties on 6 December 2022. Not this week's news.",
+    breakdown: { momentum: 7, recency: 3, demand: 11, fit: 14, evergreen: 9, rights: 4, reach: 0 },
     shelfLife: "evergreen",
-    confidence: "The date is the title-clinching day, from contemporary reports. Sample only.",
+    confidence: "The date is the last-16 night in Qatar. Sample only. The breakout note is why a smaller football nation is allowed.",
+    subjects: [
+      {
+        name: "Morocco",
+        kind: "nation",
+        role: "primary",
+        breakout: "Morocco's 2022 World Cup run reached the semi-finals and became a global story well beyond African football.",
+      },
+      { name: "FIFA World Cup", kind: "competition", role: "linked" },
+      { name: "Spain", kind: "nation", role: "opponent" },
+    ],
     sources: [
-      { publisher: "BBC Sport", title: "Leicester City win Premier League title", url: "https://www.bbc.com/sport/football/36173278", publishedAt: "2016-05-02T21:00:00.000Z" },
-      { publisher: "The Guardian", title: "Leicester City crowned Premier League champions", url: "https://www.theguardian.com/football/2016/may/02/leicester-city-win-premier-league-title-after-chelsea-draw", publishedAt: "2016-05-02T22:00:00.000Z" },
+      { publisher: "BBC Sport", title: "Morocco beat Spain on penalties", url: "https://www.bbc.com/sport/football/63909118", publishedAt: "2022-12-06T22:00:00.000Z" },
+      { publisher: "The Guardian", title: "Morocco knock Spain out of the World Cup", url: "https://www.theguardian.com/football/2022/dec/06/spain-morocco-world-cup-last-16-match-report", publishedAt: "2022-12-06T23:00:00.000Z" },
     ],
   },
   {
@@ -141,7 +163,8 @@ const SAMPLE: Omit<TrendIdea, "score" | "sample" | "estimateNote">[] = [
     title: "The Night Gareth Bale Stopped Being Tottenham's Player",
     hook: "A world-record fee, a club that did not want to sell, and a winger who had already outgrown the lane.",
     whyNow: "Sample trigger: Real Madrid announced the signing on 1 September 2013.",
-    breakdown: { momentum: 5, recency: 2, demand: 9, fit: 13, evergreen: 9, rights: 5 },
+    breakdown: { momentum: 5, recency: 2, demand: 9, fit: 13, evergreen: 9, rights: 5, reach: 0 },
+    subjects: [club("Real Madrid", "primary"), club("Tottenham", "linked"), player("Gareth Bale")],
     shelfLife: "evergreen",
     confidence: "Club announcement plus contemporary reporting. Sample only.",
     sources: [
@@ -154,7 +177,8 @@ const SAMPLE: Omit<TrendIdea, "score" | "sample" | "estimateNote">[] = [
     title: "How Liverpool Lost Luis Suarez the Summer After the Title Race",
     hook: "They had come closer than anyone expected. Then the forward who did it asked to leave.",
     whyNow: "Sample trigger: Barcelona confirmed the signing on 11 July 2014.",
-    breakdown: { momentum: 7, recency: 3, demand: 11, fit: 14, evergreen: 9, rights: 4 },
+    breakdown: { momentum: 7, recency: 3, demand: 11, fit: 14, evergreen: 9, rights: 4, reach: 0 },
+    subjects: [club("Liverpool", "primary"), club("Barcelona", "linked"), player("Luis Suarez")],
     shelfLife: "evergreen",
     confidence: "The fee and the date are in the club and BBC reports. Sample only.",
     sources: [
@@ -167,7 +191,8 @@ const SAMPLE: Omit<TrendIdea, "score" | "sample" | "estimateNote">[] = [
     title: "The Season Arsenal Refused to Lose",
     hook: "Thirty-eight games, and the league table never got to write a defeat next to their name.",
     whyNow: "Sample trigger: the unbeaten run was completed at White Hart Lane on 25 April 2004.",
-    breakdown: { momentum: 4, recency: 1, demand: 8, fit: 15, evergreen: 10, rights: 4 },
+    breakdown: { momentum: 4, recency: 1, demand: 8, fit: 15, evergreen: 10, rights: 4, reach: 0 },
+    subjects: [club("Arsenal", "primary"), club("Tottenham", "opponent")],
     shelfLife: "evergreen",
     confidence: "The date of the Tottenham draw is in the contemporary reports. Sample only.",
     sources: [
@@ -180,7 +205,8 @@ const SAMPLE: Omit<TrendIdea, "score" | "sample" | "estimateNote">[] = [
     title: "The Afternoon Sergio Aguero Took the Title in Added Time",
     hook: "Manchester City needed a goal, the clock was gone, and QPR were already celebrating someone else's party.",
     whyNow: "Sample trigger: the title was decided on 13 May 2012.",
-    breakdown: { momentum: 6, recency: 2, demand: 12, fit: 14, evergreen: 10, rights: 3 },
+    breakdown: { momentum: 6, recency: 2, demand: 12, fit: 14, evergreen: 10, rights: 3, reach: 0 },
+    subjects: [club("Manchester City", "primary"), club("QPR", "opponent"), player("Sergio Aguero")],
     shelfLife: "evergreen",
     confidence: "The date is the final day of the 2011-12 season. Sample only.",
     sources: [
@@ -189,16 +215,20 @@ const SAMPLE: Omit<TrendIdea, "score" | "sample" | "estimateNote">[] = [
     ],
   },
   {
-    id: "leicester-vangaurd",
-    title: "The Goalkeeper Who Left Leicester Before the Fairy Tale",
-    hook: "Kasper Schmeichel stayed. The story of the title is also the story of who was trusted to stand in front of it.",
-    whyNow: "Sample trigger: Schmeichel's place in the 2015-16 side is in the season record, clinched 2 May 2016.",
-    breakdown: { momentum: 3, recency: 1, demand: 6, fit: 12, evergreen: 8, rights: 6 },
+    id: "france-2018",
+    title: "How France Won a World Cup Final They Were Expected to Control",
+    hook: "A young side, a final in Moscow, and a scoreline that still gets argued about.",
+    whyNow: "Sample trigger: France beat Croatia 4-2 on 15 July 2018. Not this week's news.",
+    breakdown: { momentum: 5, recency: 2, demand: 10, fit: 13, evergreen: 10, rights: 4, reach: 0 },
     shelfLife: "evergreen",
-    confidence: "Tied to the same title-winning week as the Leicester reports. Sample only.",
+    confidence: "The final date is in the contemporary reports. Sample only.",
+    subjects: [
+      { name: "France", kind: "nation", role: "primary" },
+      { name: "FIFA World Cup", kind: "competition", role: "linked" },
+    ],
     sources: [
-      { publisher: "BBC Sport", title: "Leicester City: Premier League champions", url: "https://www.bbc.com/sport/football/36202627", publishedAt: "2016-05-07T12:00:00.000Z" },
-      { publisher: "Premier League", title: "2015/16 champions Leicester City", url: "https://www.premierleague.com/news/59520", publishedAt: "2016-05-03T10:00:00.000Z" },
+      { publisher: "BBC Sport", title: "France beat Croatia to win the World Cup", url: "https://www.bbc.com/sport/football/44794780", publishedAt: "2018-07-15T20:00:00.000Z" },
+      { publisher: "The Guardian", title: "France win the World Cup final", url: "https://www.theguardian.com/football/2018/jul/15/france-croatia-world-cup-final-match-report", publishedAt: "2018-07-15T21:00:00.000Z" },
     ],
   },
   {
@@ -206,7 +236,8 @@ const SAMPLE: Omit<TrendIdea, "score" | "sample" | "estimateNote">[] = [
     title: "The Last Season Thierry Henry Played as Arsenal's Centre Forward",
     hook: "He had been the league's best forward. Then Barcelona called, and Highbury was already coming down.",
     whyNow: "Sample trigger: Arsenal confirmed the Barcelona move on 23 June 2006.",
-    breakdown: { momentum: 4, recency: 1, demand: 8, fit: 14, evergreen: 9, rights: 4 },
+    breakdown: { momentum: 4, recency: 1, demand: 8, fit: 14, evergreen: 9, rights: 4, reach: 0 },
+    subjects: [club("Arsenal", "primary"), club("Barcelona", "linked"), player("Thierry Henry")],
     shelfLife: "evergreen",
     confidence: "The announcement date is in the contemporary reports. Sample only.",
     sources: [

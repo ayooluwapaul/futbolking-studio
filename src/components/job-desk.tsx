@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { EDITORIAL_LINE, SCORE_CAPS } from "@/lib/trends/bigClubs";
 import { money, waitingFor, when } from "@/lib/utils";
 import { ancestors } from "@/studio/pipeline";
 import {
@@ -481,6 +482,7 @@ function TrendCards({ content, topicId, setTopicId }: { content: TrendsContent; 
     <div className="space-y-4">
       <p className="text-sm text-muted">{content.note}</p>
       <p className="text-sm text-muted">Window: last {content.windowHours} hours from {content.windowStartedAt}. The score is an estimate, not a guarantee.</p>
+      <p className="text-sm text-muted">{EDITORIAL_LINE}.</p>
       {content.sample && <p className="rounded-2xl border border-gold/40 bg-gold/10 px-3 py-2 text-sm">Sample trends. No network call was made.</p>}
       <div className="flex flex-wrap items-end gap-4">
         <label className="text-sm text-muted">
@@ -510,7 +512,7 @@ function TrendCards({ content, topicId, setTopicId }: { content: TrendsContent; 
                 <span className="mt-1 block text-sm">{idea.hook}</span>
                 <span className="mt-2 block text-sm text-muted">{idea.whyNow}</span>
                 <span className="mt-2 block text-xs text-muted">
-                  Momentum {idea.breakdown.momentum}/25 · Recency {idea.breakdown.recency}/20 · Demand {idea.breakdown.demand}/20 · Fit {idea.breakdown.fit}/15 · Evergreen {idea.breakdown.evergreen}/10 · Rights {idea.breakdown.rights}/10 · {idea.shelfLife}
+                  Momentum {idea.breakdown.momentum}/{SCORE_CAPS.momentum} · Recency {idea.breakdown.recency}/{SCORE_CAPS.recency} · Demand {idea.breakdown.demand}/{SCORE_CAPS.demand} · Fit {idea.breakdown.fit}/{SCORE_CAPS.fit} · Evergreen {idea.breakdown.evergreen}/{SCORE_CAPS.evergreen} · Rights {idea.breakdown.rights}/{SCORE_CAPS.rights} · Reach {idea.breakdown.reach ?? 0}/{SCORE_CAPS.reach} · {idea.shelfLife}
                 </span>
                 <span className="mt-1 block text-xs text-muted">{idea.estimateNote} {idea.confidence}</span>
                 <details className="mt-2 text-sm">

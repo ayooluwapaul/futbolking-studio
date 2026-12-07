@@ -147,6 +147,18 @@ export type ViralBreakdown = {
   fit: number;
   evergreen: number;
   rights: number;
+  /** Fanbase reach, 0–15. Set from the big-club list, not from the model's own claim. */
+  reach: number;
+};
+
+export type TrendSubjectKind = "club" | "nation" | "league" | "competition" | "player" | "manager";
+
+export type TrendSubject = {
+  name: string;
+  kind: TrendSubjectKind;
+  role: "primary" | "opponent" | "linked";
+  /** Required when the nation is not a top footballing nation. Why this is a global story. */
+  breakout?: string;
 };
 
 export type TrendIdea = {
@@ -160,6 +172,7 @@ export type TrendIdea = {
   confidence: string;
   estimateNote: string;
   sources: TrendSource[];
+  subjects: TrendSubject[];
   sample: boolean;
 };
 

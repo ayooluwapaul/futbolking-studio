@@ -27,9 +27,9 @@ function hit(url: string, hoursAgo: number): TrendHit {
 
 describe("trend scoring and the window", () => {
   it("caps each part and sums them", () => {
-    expect(viralScore({ momentum: 99, recency: 99, demand: 99, fit: 99, evergreen: 99, rights: 99 })).toBe(100);
-    expect(viralScore({ momentum: 10, recency: 5, demand: 4, fit: 3, evergreen: 2, rights: 1 })).toBe(25);
-    expect(viralScore({ momentum: Number.NaN, recency: -4, demand: 0, fit: 0, evergreen: 0, rights: 0 })).toBe(0);
+    expect(viralScore({ momentum: 99, recency: 99, demand: 99, fit: 99, evergreen: 99, rights: 99, reach: 99 })).toBe(100);
+    expect(viralScore({ momentum: 10, recency: 5, demand: 4, fit: 3, evergreen: 2, rights: 1, reach: 6 })).toBe(31);
+    expect(viralScore({ momentum: Number.NaN, recency: -4, demand: 0, fit: 0, evergreen: 0, rights: 0, reach: 0 })).toBe(0);
   });
 
   it("keeps only dated items inside the window and drops a repeated URL", () => {
@@ -79,7 +79,7 @@ describe("trend scoring and the window", () => {
     });
     const ideas = normaliseIdeas(text, allowed, now, 72);
     expect(ideas.map((idea) => idea.id)).toEqual(["kept"]);
-    expect(ideas[0]!.score).toBe(25 + 3 + 2 + 4 + 1 + 1);
+    expect(ideas[0]!.score).toBe(20 + 3 + 2 + 4 + 1 + 1);
     expect(ideas[0]!.estimateNote.toLowerCase()).toContain("estimate");
     expect(ideas[0]!.sources).toHaveLength(2);
   });
@@ -107,7 +107,7 @@ describe("picking an idea", () => {
     expect(trends.sample).toBe(true);
     expect(trends.ideas.length).toBeGreaterThanOrEqual(8);
     expect(trends.note.toLowerCase()).toContain("not");
-    const idea = trends.ideas.find((item) => item.id === "leicester-2016")!;
+    const idea = trends.ideas.find((item) => item.id === "suarez-2014")!;
     expect(idea.sources.length).toBeGreaterThanOrEqual(2);
     await app.act(created.job.id, { action: "approve", stage: "trends", chosenTopicId: idea.id, actor: "Owner" });
     const picked = app.getJob(created.job.id)!;
@@ -118,7 +118,7 @@ describe("picking an idea", () => {
       state = await app.tick(created.job.id);
     }
     const research = state.versions.find((item) => item.stage === "research")!.content as ResearchContent;
-    expect(research.summary).toContain("Leicester");
+    expect(research.summary).toContain("Liverpool");
     expect(state.job.brief).toContain(idea.sources[0]!.url);
     app.close();
   });
