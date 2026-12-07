@@ -1,10 +1,38 @@
 "use client";
 
+import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { when } from "@/lib/utils";
+
+const FEATURES = [
+  {
+    title: "Trend scout",
+    copy: "Big clubs and top nations, ranked by an estimated chance of travel.",
+    src: "/images/floodlights.webp",
+    alt: "Illustrated floodlights over the edge of a pitch",
+  },
+  {
+    title: "Research",
+    copy: "The idea you pick becomes the brief. The desk then checks the dates.",
+    src: "/images/pitch-above.webp",
+    alt: "Illustrated football pitch seen from above, with the centre circle",
+  },
+  {
+    title: "The film",
+    copy: "A story and a voice. The pictures do not borrow a crest or a face.",
+    src: "/images/ball-grass.webp",
+    alt: "Illustrated football resting on mown grass",
+  },
+  {
+    title: "Your call",
+    copy: "Every gate waits. Nothing is uploaded unless you publish it yourself.",
+    src: "/images/hero-floodlights.webp",
+    alt: "Illustrated empty stadium under floodlights",
+  },
+] as const;
 
 type WaitingStage = { key: string; label: string };
 
@@ -103,16 +131,44 @@ export function HomeDesk() {
 
   return (
     <main className="space-y-8">
-      <header className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <p className="text-xs uppercase tracking-[0.22em] text-gold">Rundown</p>
-          <h1 className="mt-2 font-serif text-4xl tracking-tight sm:text-5xl">What is on the desk</h1>
-          <p className="mt-3 max-w-xl text-muted">Nothing moves past a gate unless you say so, and nothing is uploaded to YouTube.</p>
+      <section className="overflow-hidden rounded-3xl border border-line bg-panel">
+        <div className="relative h-72 sm:h-[28rem]">
+          <Image
+            src="/images/hero-floodlights.webp"
+            alt="Illustrated empty pitch under floodlights, with no players and no club marks"
+            fill
+            priority
+            sizes="(min-width: 1152px) 1100px, 100vw"
+            className="object-cover"
+          />
+          <div className="absolute inset-0 bg-gradient-to-r from-ink via-ink/80 to-ink/15" />
+          <div className="relative flex h-full flex-col justify-end p-6 sm:p-10">
+            <p className="text-xs uppercase tracking-[0.22em] text-pitch">Rundown</p>
+            <h1 className="mt-2 max-w-xl font-serif text-4xl tracking-tight sm:text-5xl">What is on the desk</h1>
+            <p className="mt-3 max-w-xl text-paper">Nothing moves past a gate unless you say so, and nothing is uploaded to YouTube.</p>
+            <div className="mt-6">
+              <Link href="/jobs/new">
+                <Button>Find trending topics</Button>
+              </Link>
+            </div>
+          </div>
         </div>
-        <Link href="/jobs/new">
-          <Button>Find trending topics</Button>
-        </Link>
-      </header>
+      </section>
+
+      <section aria-label="How a production moves" className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        {FEATURES.map((feature) => (
+          <article key={feature.title} className="overflow-hidden rounded-3xl border border-line bg-panel">
+            <div className="relative h-36">
+              <Image src={feature.src} alt={feature.alt} fill sizes="(min-width: 1024px) 260px, (min-width: 640px) 50vw, 100vw" className="object-cover" />
+            </div>
+            <div className="p-4">
+              <h2 className="font-serif text-xl tracking-tight">{feature.title}</h2>
+              <p className="mt-2 text-sm text-muted">{feature.copy}</p>
+            </div>
+          </article>
+        ))}
+      </section>
+      <p className="text-xs text-muted">The pictures are original illustrations. No club crests, league marks, or photographs of players.</p>
 
       {error && <p className="rounded-2xl border border-clay/50 bg-clay/10 px-4 py-3 text-sm">{error}</p>}
       {liveError && <p className="rounded-2xl border border-clay/50 bg-clay/10 px-4 py-3 text-sm">{liveError}</p>}
@@ -131,10 +187,10 @@ export function HomeDesk() {
         {decisions.length > 0 && (
           <ul className="grid gap-3">
             {decisions.map(({ job, stage }) => (
-              <li key={`${job.id}-${stage.key}`} className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-gold/40 bg-panel px-4 py-4">
+              <li key={`${job.id}-${stage.key}`} className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-accent/40 bg-panel px-4 py-4">
                 <div className="min-w-0">
                   <p className="truncate font-serif text-xl tracking-tight">{job.title}</p>
-                  <p className="mt-1 text-sm text-gold">{stage.label}</p>
+                  <p className="mt-1 text-sm text-accent">{stage.label}</p>
                 </div>
                 <Link href={`/jobs/${job.id}?stage=${stage.key}`}>
                   <Button>Review</Button>
@@ -180,7 +236,7 @@ export function HomeDesk() {
                       {job.mode === "mock" && (
                         <button
                           type="button"
-                          className="mt-2 text-sm text-gold hover:text-gold-2 disabled:opacity-40"
+                          className="mt-2 text-sm text-accent hover:text-accent-2 disabled:opacity-40"
                           disabled={busyId === job.id}
                           onClick={() => void startLive(job)}
                         >
@@ -194,7 +250,7 @@ export function HomeDesk() {
                     <div>
                       <p className="text-sm">{job.currentStage}</p>
                       <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-line">
-                        <div className="h-full bg-gold" style={{ width: `${Math.round((job.stageIndex / job.stageTotal) * 100)}%` }} />
+                        <div className="h-full bg-pitch" style={{ width: `${Math.round((job.stageIndex / job.stageTotal) * 100)}%` }} />
                       </div>
                       <p className="mt-1 text-xs text-muted">
                         Stage {job.stageIndex} of {job.stageTotal}
@@ -221,7 +277,7 @@ export function HomeDesk() {
               <ul className="mt-3 space-y-2 text-sm">
                 {notes.map((note) => (
                   <li key={note.id}>
-                    <Link className="hover:text-gold" href={`/jobs/${note.jobId}`}>
+                    <Link className="hover:text-accent" href={`/jobs/${note.jobId}`}>
                       {note.title}: {note.message}
                     </Link>
                   </li>
@@ -276,7 +332,7 @@ export function HomeDesk() {
 function ModeBadge({ mode }: { mode: string }) {
   const live = mode === "live";
   return (
-    <span className={`inline-flex rounded-full border px-2 py-0.5 text-xs uppercase tracking-[0.14em] ${live ? "border-olive/60 text-olive" : "border-gold/50 text-gold"}`}>
+    <span className={`inline-flex rounded-full border px-2 py-0.5 text-xs uppercase tracking-[0.14em] ${live ? "border-olive/60 text-olive" : "border-accent/50 text-accent"}`}>
       {live ? "Live" : "Mock"}
     </span>
   );

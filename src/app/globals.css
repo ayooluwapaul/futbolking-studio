@@ -3,16 +3,20 @@
 @theme {
   --font-sans: var(--font-outfit), "Outfit", sans-serif;
   --font-serif: var(--font-fraunces), "Times New Roman", serif;
-  --color-ink: #100e0c;
-  --color-panel: #1b1814;
-  --color-panel-2: #262119;
-  --color-line: #3c352c;
-  --color-paper: #f4efe6;
-  --color-muted: #a3988b;
+  --color-ink: #0c1611;
+  --color-panel: #14211a;
+  --color-panel-2: #1c2e24;
+  --color-line: #2d4638;
+  --color-paper: #f3f7f4;
+  --color-muted: #c5d4c8;
   --color-gold: #e0b15a;
   --color-gold-2: #f0d7a2;
-  --color-olive: #9aaf86;
-  --color-clay: #d4785a;
+  --color-accent: #d4c4ff;
+  --color-accent-2: #c4b5fd;
+  --color-accent-fill: #5b21b6;
+  --color-olive: #8ed4a4;
+  --color-pitch: #3fbf78;
+  --color-clay: #e89b86;
 }
 
 html,
@@ -23,14 +27,19 @@ body {
 
 body {
   min-height: 100%;
+  background-color: var(--color-ink);
   background-image:
-    radial-gradient(ellipse at top, rgba(224, 177, 90, 0.08), transparent 42%),
-    linear-gradient(180deg, #14110e 0%, #100e0c 40%);
+    repeating-linear-gradient(
+      90deg,
+      rgba(63, 191, 120, 0.045) 0 42px,
+      rgba(12, 22, 17, 0) 42px 84px
+    ),
+    radial-gradient(ellipse at top, rgba(91, 33, 182, 0.22), transparent 46%);
 }
 
 ::selection {
-  background: #e0b15a;
-  color: #1a1408;
+  background: #5b21b6;
+  color: #f3f7f4;
 }
 
 audio,
