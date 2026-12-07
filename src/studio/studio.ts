@@ -33,6 +33,7 @@ import { assembleVideo, ensureDir, estimateChars, measuredWpm, speakWithEspeak, 
 import { clipWindow, creditsFor, labelRisk, normaliseClipQueries, queriesFromStoryboard, trimClip } from "./clips";
 import { gatherLiveClips } from "./clip-fetch";
 import { gatherTrends } from "./trend-fetch";
+import { collectEditorial, editorialPrompt, MIN_TREND_IDEAS, searchFocus } from "../lib/trends/bigClubs";
 import { briefFromIdea, normaliseIdeas, sampleTrends, trendWindowHours } from "./trends";
 import { ancestors, dependents } from "./pipeline";
 import { renderCard, renderPoster } from "./poster";
@@ -260,7 +261,8 @@ export function openStudio(options: StudioOptions) {
               hook: brief,
               whyNow: "The owner wrote this brief. Trend scout did not search for it.",
               score: 0,
-              breakdown: { momentum: 0, recency: 0, demand: 0, fit: 0, evergreen: 0, rights: 0 },
+              breakdown: { momentum: 0, recency: 0, demand: 0, fit: 0, evergreen: 0, rights: 0, reach: 0 },
+              subjects: [{ name: "Owner brief", kind: "club", role: "primary" }],
               shelfLife: "weeks",
               confidence: "This is the owner's brief, not a scored trend.",
               estimateNote: "No viral score. The owner chose the story themselves.",
@@ -739,36 +741,55 @@ async function produceTrends(state: JobState, config: ProviderConfig, source: Ve
           sample: true,
           note: feedback?.trim() ? `${sample.note} Owner note: ${feedback.trim()}` : sample.note,
         } satisfies TrendsContent,
-        usage: mockLlmUsage("trends"),
+        usages: [mockLlmUsage("trends")],
       };
     }
-    const gathered = await gatherTrends({ fetchImpl: config.fetchImpl, focus: state.job.focus || state.job.brief, hours, now });
-    if (gathered.hits.length < 2) {
-      throw new Error("Not enough dated items in the window to invent a story from. Widen the window or add EXA_API_KEY, XAI_API_KEY, or TAVILY_API_KEY.");
+    const ownerFocus = state.job.focus?.trim() || "";
+    const batches: ReturnType<typeof normaliseIdeas>[] = [];
+    const skipped = new Set<string>();
+    const usages: Usage[] = [];
+    let passes = 0;
+    for (let pass = 0; pass < 3; pass += 1) {
+      passes = pass + 1;
+      const gathered = await gatherTrends({ fetchImpl: config.fetchImpl, focus: searchFocus(ownerFocus, pass), hours, now });
+      for (const note of gathered.skipped) skipped.add(note);
+      if (gathered.hits.length < 2) {
+        if (pass === 0) {
+          throw new Error("Not enough dated items in the window to invent a story from. Widen the window or add EXA_API_KEY, XAI_API_KEY, or TAVILY_API_KEY.");
+        }
+        continue;
+      }
+      const notes = gathered.hits
+        .slice(0, 24)
+        .map((hit, index) => `${index + 1}. ${hit.publishedAt} ${hit.publisher}: ${hit.title} ${hit.url}\n${hit.text}`)
+        .join("\n\n");
+      const droppedSoFar = collectEditorial(batches, ownerFocus).dropped;
+      const result = await completeText(
+        config,
+        loadSkill("trends"),
+        `Window: last ${hours} hours, ending ${now.toISOString()}. Focus: ${ownerFocus || "all football"}. Owner note: ${feedback ?? "none"}.\n\n${editorialPrompt(ownerFocus, droppedSoFar)}\n\nDated items:\n${notes}`,
+        "trends",
+      );
+      usages.push(result.usage);
+      batches.push(normaliseIdeas(result.text, gathered.hits, now, hours));
+      if (collectEditorial(batches, ownerFocus).ideas.length >= MIN_TREND_IDEAS) break;
     }
-    const notes = gathered.hits
-      .slice(0, 24)
-      .map((hit, index) => `${index + 1}. ${hit.publishedAt} ${hit.publisher}: ${hit.title} ${hit.url}\n${hit.text}`)
-      .join("\n\n");
-    const result = await completeText(
-      config,
-      loadSkill("trends"),
-      `Window: last ${hours} hours, ending ${now.toISOString()}. Focus: ${state.job.focus || "all football"}. Owner note: ${feedback ?? "none"}.\n\nDated items:\n${notes}`,
-      "trends",
-    );
-    const ideas = normaliseIdeas(result.text, gathered.hits, now, hours);
-    if (!ideas.length) throw new Error("The model did not return an idea with two dated sources from the search. Nothing was invented to fill the list.");
+    const desk = collectEditorial(batches, ownerFocus);
+    if (!desk.ideas.length) throw new Error("The model did not return a big-club idea with two dated sources. Nothing was invented to fill the list.");
+    const thin = desk.ideas.length < MIN_TREND_IDEAS
+      ? ` Only ${desk.ideas.length} ideas cleared the big-club filter after ${passes} passes. Smaller clubs were not added to fill the list.`
+      : "";
     return {
       content: {
         focus: state.job.focus,
         windowHours: hours,
         windowStartedAt: new Date(now.getTime() - hours * 60 * 60 * 1000).toISOString(),
-        ideas,
-        skipped: gathered.skipped,
+        ideas: desk.ideas,
+        skipped: [...skipped, ...desk.dropped.map((reason) => `Filtered: ${reason}`)],
         sample: false,
-        note: "Every score is an estimate, not a guarantee. Ideas without two dated sources were dropped.",
+        note: `Every score is an estimate, not a guarantee. Big clubs and top nations only.${thin}`,
       } satisfies TrendsContent,
-      usage: result.usage,
+      usages,
     };
   });
   return {
@@ -777,7 +798,7 @@ async function produceTrends(state: JobState, config: ProviderConfig, source: Ve
     content: call.value.content,
     assets: [],
     notes: [],
-    costs: [call.value.usage],
+    costs: call.value.usages,
     events: [
       call.attempts > 1 ? `Trend scout recovered after ${call.attempts} attempts.` : `${call.value.content.ideas.length} ideas ranked. The score is an estimate.`,
     ],
