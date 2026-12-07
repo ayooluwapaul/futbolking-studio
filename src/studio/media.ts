@@ -7,6 +7,108 @@ import { countWords } from "./text";
 
 const exec = promisify(execFile);
 
+const BANNER = /^(ffmpeg version|ffprobe version|built with|configuration:|libav|libsw|hyper fast|copyright \(c\))/i;
+
+/** Drop the version banner and keep the last lines that say what actually failed. */
+export function trimFfmpegError(error: unknown): string {
+  const stderr = typeof error === "object" && error && "stderr" in error ? String((error as { stderr?: unknown }).stderr ?? "") : "";
+  const raw = stderr.trim() || (error instanceof Error ? error.message : String(error));
+  const lines = raw.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  const kept = lines.filter((line) => !BANNER.test(line) && !line.startsWith("Command failed:"));
+  const tail = (kept.length ? kept : lines).slice(-8);
+  return tail.join("\n") || "ffmpeg failed.";
+}
+
+export function concatFileLine(file: string): string {
+  const resolved = path.resolve(file).replace(/'/g, "'\\''");
+  return `file '${resolved}'`;
+}
+
+function isLavfi(value: string): boolean {
+  return /^[a-z0-9_]+=/i.test(value) && !value.includes("/") && !value.startsWith(".");
+}
+
+function resolveFfmpegArgs(args: string[]): string[] {
+  const out = [...args];
+  for (let index = 0; index < out.length - 1; index += 1) {
+    const next = out[index + 1];
+    if (out[index] === "-i" && next && !next.startsWith("-") && !isLavfi(next)) out[index + 1] = path.resolve(next);
+  }
+  const last = out[out.length - 1];
+  if (last && !last.startsWith("-") && !isLavfi(last)) out[out.length - 1] = path.resolve(last);
+  return out;
+}
+
+async function ffmpeg(args: string[]) {
+  try {
+    await exec("ffmpeg", resolveFfmpegArgs(args), { encoding: "utf8", maxBuffer: 8 * 1024 * 1024 });
+  } catch (error) {
+    throw new Error(trimFfmpegError(error));
+  }
+}
+
+function segmentEncode(): string[] {
+  return [
+    "-c:v",
+    "libx264",
+    "-preset",
+    "veryfast",
+    "-profile:v",
+    "high",
+    "-level",
+    "4.0",
+    "-pix_fmt",
+    "yuv420p",
+    "-r",
+    "12",
+    "-fps_mode",
+    "cfr",
+    "-video_track_timescale",
+    "12000",
+    "-g",
+    "12",
+    "-keyint_min",
+    "12",
+    "-sc_threshold",
+    "0",
+    "-bf",
+    "0",
+    "-an",
+  ];
+}
+
+const FRAME_VF = "scale=1920:1080:force_original_aspect_ratio=increase,crop=1920:1080,fps=12,format=yuv420p,setsar=1";
+
+async function concatFilter(files: string[], output: string) {
+  const args = ["-y"];
+  for (const file of files) args.push("-i", file);
+  const inputs = files.map((_, index) => `[${index}:v]`).join("");
+  args.push(
+    "-filter_complex",
+    `${inputs}concat=n=${files.length}:v=1:a=0,format=yuv420p,setsar=1[v]`,
+    "-map",
+    "[v]",
+    ...segmentEncode(),
+    output,
+  );
+  await ffmpeg(args);
+}
+
+async function concatSegments(segments: string[], output: string) {
+  const absolute = segments.map((file) => path.resolve(file));
+  const list = path.resolve(path.dirname(output), "segments.txt");
+  writeFileSync(list, `${absolute.map((file) => concatFileLine(file)).join("\n")}\n`);
+  try {
+    await ffmpeg(["-y", "-f", "concat", "-safe", "0", "-i", list, "-c", "copy", output]);
+  } catch {
+    if (absolute.length <= 40) {
+      await concatFilter(absolute, output);
+      return;
+    }
+    await ffmpeg(["-y", "-f", "concat", "-safe", "0", "-i", list, ...segmentEncode(), output]);
+  }
+}
+
 export function ensureDir(dir: string) {
   mkdirSync(dir, { recursive: true });
 }
@@ -44,7 +146,7 @@ export async function mediaDuration(file: string): Promise<number> {
   try {
     const probed = await exec(
       "ffprobe",
-      ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", file],
+      ["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", path.resolve(file)],
       { encoding: "utf8" },
     );
     const stdout = typeof probed === "string" ? probed : probed.stdout;
@@ -136,7 +238,7 @@ function wavHeader(pcm: Buffer, sampleRate: number): Buffer {
 export async function speakWithEspeak(text: string, file: string, speed: number): Promise<number> {
   const scriptFile = `${file}.txt`;
   writeFileSync(scriptFile, text);
-  await exec("espeak-ng", ["-v", "en-gb-x-rp", "-p", "26", "-s", String(speed), "-w", file, "-f", scriptFile]);
+  await exec("espeak-ng", ["-v", "en-gb-x-rp", "-p", "26", "-s", String(speed), "-w", path.resolve(file), "-f", path.resolve(scriptFile)]);
   return wavDuration(file);
 }
 
@@ -146,7 +248,7 @@ export function kenBurnsFilter(seconds: number): string {
 }
 
 export async function writeSilence(file: string, seconds: number) {
-  await exec("ffmpeg", [
+  await ffmpeg([
     "-y",
     "-f",
     "lavfi",
@@ -179,13 +281,13 @@ export async function joinAudio(parts: string[], output: string) {
     "128k",
     output,
   );
-  await exec("ffmpeg", args);
+  await ffmpeg(args);
 }
 
 export async function mixCrowdUnder(speech: string, output: string): Promise<boolean> {
   try {
     const seconds = Math.max(0.4, await mediaDuration(speech));
-    await exec("ffmpeg", [
+    await ffmpeg([
       "-y",
       "-i",
       speech,
@@ -234,10 +336,10 @@ export async function assembleVideo(options: {
   });
   if (!frames.length) throw new Error("No frames to assemble.");
   for (const frame of frames) {
-    lines.push(`file '${frame.png.replace(/'/g, "'\\''")}'`);
+    lines.push(concatFileLine(frame.png));
     lines.push(`duration ${frame.seconds.toFixed(3)}`);
   }
-  lines.push(`file '${frames[frames.length - 1]!.png.replace(/'/g, "'\\''")}'`);
+  lines.push(concatFileLine(frames[frames.length - 1]!.png));
   writeFileSync(list, lines.join("\n"));
   const duration = Math.max(1, options.maxSeconds ?? frames.reduce((sum, frame) => sum + frame.seconds, 0));
   const args = ["-y", "-f", "concat", "-safe", "0", "-i", list, "-i", options.audio];
@@ -266,7 +368,7 @@ export async function assembleVideo(options: {
     "128k",
     options.output,
   );
-  await exec("ffmpeg", args);
+  await ffmpeg(args);
 }
 
 export async function stitchProgramme(options: {
@@ -295,19 +397,15 @@ export async function stitchProgramme(options: {
           "-t",
           item.seconds.toFixed(3),
           "-filter_complex",
-          frame.creditPng ? `[0:v]${filter}[base];[base][1:v]overlay=0:H-h[v]` : `[0:v]${filter}[v]`,
+          frame.creditPng ? `[0:v]${filter},setsar=1[base];[base][1:v]overlay=0:H-h,setsar=1[v]` : `[0:v]${filter},setsar=1[v]`,
           "-map",
           "[v]",
-          "-r",
-          "12",
-          "-c:v",
-          "libx264",
-          "-an",
+          ...segmentEncode(),
           segment,
         );
-        await exec("ffmpeg", args);
+        await ffmpeg(args);
       } else {
-        await exec("ffmpeg", [
+        await ffmpeg([
           "-y",
           "-loop",
           "1",
@@ -316,12 +414,8 @@ export async function stitchProgramme(options: {
           "-t",
           item.seconds.toFixed(3),
           "-vf",
-          "scale=1920:1080,format=yuv420p",
-          "-r",
-          "12",
-          "-c:v",
-          "libx264",
-          "-an",
+          FRAME_VF,
+          ...segmentEncode(),
           segment,
         ]);
       }
@@ -330,29 +424,23 @@ export async function stitchProgramme(options: {
       const clip = options.clips[item.index];
       if (!clip) continue;
       const clipSegment = path.join(dir, `clip-${index + 1}.mp4`);
-      await exec("ffmpeg", [
+      await ffmpeg([
         "-y",
         "-i",
         clip.file,
         "-t",
         item.seconds.toFixed(3),
         "-vf",
-        "scale=1920:1080,format=yuv420p",
-        "-r",
-        "12",
-        "-c:v",
-        "libx264",
-        "-an",
+        FRAME_VF,
+        ...segmentEncode(),
         clipSegment,
       ]);
       segments.push(clipSegment);
     }
   }
   if (!segments.length) throw new Error("No picture to assemble.");
-  const list = path.join(dir, "segments.txt");
-  writeFileSync(list, segments.map((file) => `file '${file.replace(/'/g, "'\\''")}'`).join("\n"));
   const joined = path.join(dir, "picture.mp4");
-  await exec("ffmpeg", ["-y", "-f", "concat", "-safe", "0", "-i", list, "-c", "copy", joined]);
+  await concatSegments(segments, joined);
   const duration = Math.max(1, options.maxSeconds ?? planned.reduce((sum, item) => sum + item.seconds, 0));
   const args = ["-y", "-i", joined, "-i", options.audio];
   if (options.bed) args.push("-i", options.bed);
@@ -376,11 +464,11 @@ export async function stitchProgramme(options: {
     "128k",
     options.output,
   );
-  await exec("ffmpeg", args);
+  await ffmpeg(args);
 }
 
 export async function writePlaceholderClip(file: string, seconds: number) {
-  await exec("ffmpeg", [
+  await ffmpeg([
     "-y",
     "-f",
     "lavfi",
@@ -398,7 +486,7 @@ export async function writePlaceholderClip(file: string, seconds: number) {
 }
 
 export async function trimMutedClip(input: string, output: string, seconds: number) {
-  await exec("ffmpeg", [
+  await ffmpeg([
     "-y",
     "-i",
     input,
@@ -418,7 +506,7 @@ export async function trimMutedClip(input: string, output: string, seconds: numb
 }
 
 export async function writeOriginalBed(file: string, seconds: number) {
-  await exec("ffmpeg", [
+  await ffmpeg([
     "-y",
     "-f",
     "lavfi",

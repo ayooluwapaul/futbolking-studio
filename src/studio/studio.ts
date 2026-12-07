@@ -132,7 +132,7 @@ const queues = new Map<string, Promise<unknown>>();
 export type Studio = ReturnType<typeof openStudio>;
 
 export function openStudio(options: StudioOptions) {
-  const dataDir = options.dataDir;
+  const dataDir = path.resolve(/*turbopackIgnore: true*/ options.dataDir);
   const store = openStore(path.join(dataDir, "studio.db"));
   const mediaDefault = options.media ?? "full";
   const config: ProviderConfig = {

@@ -10,7 +10,7 @@ const globalStore = globalThis as unknown as {
 export function getStudio(): Studio {
   assertInstalledDependencies();
   if (!globalStore.__futbolking) {
-    const dataDir = process.env.STUDIO_DATA_DIR || path.join(process.cwd(), "data");
+    const dataDir = path.resolve(/*turbopackIgnore: true*/ process.env.STUDIO_DATA_DIR || path.join(process.cwd(), "data"));
     const studio = openStudio({
       dataDir,
       media: process.env.STUDIO_MEDIA === "fast" ? "fast" : "full",
