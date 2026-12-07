@@ -51,6 +51,7 @@ import {
   providerPresence,
   toolPresence,
   searchWeb,
+  throwProviderError,
   videoUsage,
   withRetry,
   type ProviderConfig,
@@ -1463,7 +1464,7 @@ async function elevenLabsToFile(
         ...(locator ? { pronunciation_dictionary_locators: [locator] } : {}),
       }),
     });
-    if (!response.ok) throw new Error(`ElevenLabs returned ${response.status}.`);
+    if (!response.ok) await throwProviderError(response, "ElevenLabs");
     buffers.push(Buffer.from(await response.arrayBuffer()));
   }
   writeFileSync(file, Buffer.concat(buffers));
