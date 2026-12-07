@@ -1,5 +1,4 @@
 import { execFileSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
 import { Agent, fetch as undiciFetch } from "undici";
 import { deskModel, imageModel, modelVendor, videoModel } from "./models";
 import { imageUsd, quoteLlm, ttsUsd, videoUsd } from "./pricing";
@@ -773,48 +772,6 @@ function falEndpoint(model: string): string {
   return model.includes("/") ? model : `fal-ai/${model}`;
 }
 
-export async function generateIllustrativeClip(
-  config: ProviderConfig,
-  prompt: string,
-  file: string,
-): Promise<Usage> {
-  if (!process.env.XAI_API_KEY) throw new Error("Illustrative clips need XAI_API_KEY.");
-  const model = videoModel();
-  const duration = 6;
-  const started = await config.fetchImpl("https://api.x.ai/v1/videos/generations", {
-    method: "POST",
-    headers: {
-      authorization: `Bearer ${process.env.XAI_API_KEY}`,
-      "content-type": "application/json",
-    },
-    body: JSON.stringify({
-      model,
-      prompt,
-      duration,
-      aspect_ratio: "16:9",
-      resolution: "1080p",
-    }),
-  });
-  if (!started.ok) await throwProviderError(started, "Grok Imagine");
-  const startBody = (await started.json()) as { request_id?: string };
-  if (!startBody.request_id) throw new Error("Grok Imagine returned no request id.");
-  for (let attempt = 0; attempt < 40; attempt += 1) {
-    await config.sleep(2000);
-    const polled = await config.fetchImpl(`https://api.x.ai/v1/videos/${startBody.request_id}`, {
-      headers: { authorization: `Bearer ${process.env.XAI_API_KEY}` },
-    });
-    if (!polled.ok) await throwProviderError(polled, "Grok Imagine poll");
-    const body = (await polled.json()) as { status?: string; video?: { url?: string }; error?: string };
-    if (body.status === "failed") throw new Error(body.error || "Grok Imagine failed to make the clip.");
-    if (body.status === "done" && body.video?.url) {
-      const video = await config.fetchImpl(body.video.url);
-      if (!video.ok) await throwProviderError(video, "Grok Imagine download");
-      writeFileSync(file, Buffer.from(await video.arrayBuffer()));
-      return videoUsage(duration, true);
-    }
-  }
-  throw new Error("Grok Imagine did not finish within the wait. Retry the video stage. The narration was not published.");
-}
 
 function usageFor(kind: string, provider: string, model: string, inputTokens: number, outputTokens: number): Usage {
   const known = quoteLlm(model, inputTokens, outputTokens);

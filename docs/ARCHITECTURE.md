@@ -70,9 +70,9 @@ The voice adapter does not accept a cloned voice of a real commentator. Image pr
 
 ## What Grok Imagine can and cannot do
 
-The API is real as of December 2026. `POST https://api.x.ai/v1/videos/generations` with `grok-imagine-video-1.5` returns a request id. `GET /v1/videos/{request_id}` polls until `done` or `failed`. The file is a temporary URL, so the studio downloads it at once. Text-to-video makes a first frame and then moves it. Duration is 1 to 15 seconds. 1080p at 16:9 is the setting this desk uses. Two clips, six seconds each.
+The API is real as of December 2026. `POST https://api.x.ai/v1/videos/generations` with `grok-imagine-video-1.5` returns a request id. `GET /v1/videos/{request_id}` is polled until `done`, `failed`, or `expired`. A pending clip can take several minutes. The studio waits up to 10 minutes (`STUDIO_VIDEO_WAIT_SECONDS`), saves the request id as soon as it exists, and on Retry polls that same id instead of starting another generation. The file is a temporary URL, so the studio downloads it at once. Text-to-video makes a first frame and then moves it. Duration is 1 to 15 seconds. 1080p at 16:9 is the setting this desk uses. Two clips, six seconds each, run together.
 
-It cannot make the film. A 13-minute narration is not one generation. It cannot clear Premier League, Serie A or Champions League pictures, and it must not be asked for a real player's face or a crest. A finished clip is an illustration that moves. The edit decision list says so. If the key is missing, or the job is mock, or the media mode is the fast test, the cut is title cards and the job says the model was not called. A failed generation fails the video stage so Retry spends another call only because you asked.
+It cannot make the film. A 13-minute narration is not one generation. It cannot clear Premier League, Serie A or Champions League pictures, and it must not be asked for a real player's face or a crest. A finished clip is an illustration that moves. The edit decision list says so. If the key is missing, or the job is mock, or the media mode is the fast test, the cut is title cards and the job says the model was not called. If a clip times out, expires, or fails, that slot stays a still and the Video gate says so. The rest of the cut is still made.
 
 ## How the desks talk
 

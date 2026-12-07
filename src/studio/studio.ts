@@ -28,6 +28,7 @@ import {
   thumbnailPrompt,
 } from "./desks";
 import { loadSkill } from "./skills";
+import { illustrateGrokClips } from "./grok-video";
 import { voiceModel } from "./models";
 import { assembleVideo, ensureDir, estimateChars, joinAudio, measuredWpm, mixCrowdUnder, narrationSeconds, pictureBudget, requireDuration, speakWithEspeak, stitchProgramme, wavDuration, writeOriginalBed, writePlaceholderClip, writeSilence, writeToneWav } from "./media";
 import { clipWindow, creditsFor, labelRisk, normaliseClipQueries, queriesFromStoryboard, trimClip } from "./clips";
@@ -44,7 +45,7 @@ import { resolveOpenverseTrack } from "./openverse";
 import { CALL_VOICE, callProviderText, callVoiceId, chapterPlan, NARRATION_VOICE, narrationVoiceId, speechCacheKey, toProviderSpeech, type VoiceSettings } from "./pacing";
 import {
   assertLiveCredentials,
-  generateIllustrativeClip,
+  videoUsage,
   generateImage,
   localUsage,
   mockImageUsage,
@@ -56,7 +57,6 @@ import {
   toolPresence,
   searchWeb,
   throwProviderError,
-  videoUsage,
   withRetry,
   type ProviderConfig,
   type Usage,
@@ -178,12 +178,22 @@ export function openStudio(options: StudioOptions) {
     refresh(state);
     store.save(state);
     const snapshot = structuredClone(state);
+    let progressChain = Promise.resolve();
     const results = await Promise.all(
       runnable.map(async (key) => {
+        const report = (message: string) => {
+          progressChain = progressChain.then(() => {
+            pushEvent(state, key, "info", message);
+            state.stages[key].detail = message;
+            store.save(state);
+          });
+        };
         try {
-          const pieces = await runStage(snapshot, key, config, dataDir, store.listLessons().map((lesson) => lesson.note));
+          const pieces = await runStage(snapshot, key, config, dataDir, store.listLessons().map((lesson) => lesson.note), report);
+          await progressChain;
           return { key, pieces };
         } catch (error) {
+          await progressChain;
           return { key, error: error instanceof Error ? error.message : String(error) };
         }
       }),
@@ -740,7 +750,14 @@ function commitPiece(state: JobState, key: StageKey, piece: ProducedPiece) {
   pushNote(state, key, `${STAGE_LABEL[key]} is ready for approval (version ${version}).${suffix} Nothing proceeds until you decide.`);
 }
 
-async function runStage(state: JobState, key: StageKey, base: ProviderConfig, dataDir: string, lessons: string[] = []): Promise<ProducedPiece[]> {
+async function runStage(
+  state: JobState,
+  key: StageKey,
+  base: ProviderConfig,
+  dataDir: string,
+  lessons: string[] = [],
+  report: (message: string) => void = () => {},
+): Promise<ProducedPiece[]> {
   const config: ProviderConfig = { ...base, mode: state.job.mode, faults: base.faults };
   const source = state.stages[key].queuedSource ?? "initial";
   const feedback = state.stages[key].queuedFeedback;
@@ -754,7 +771,7 @@ async function runStage(state: JobState, key: StageKey, base: ProviderConfig, da
     return produceThumbs(state, config, dataDir, key, source, feedback);
   }
   if (key === "metadata") return [await produceMetadata(state, config, dataDir, source, feedback)];
-  if (key === "video") return [await produceVideo(state, config, dataDir, source, feedback)];
+  if (key === "video") return [await produceVideo(state, config, dataDir, source, feedback, report)];
   if (key === "qa") return [produceQa(state)];
   if (key === "package") return [await producePackage(state, dataDir)];
   throw new Error(`Unknown stage ${key}`);
@@ -1310,7 +1327,14 @@ function skippedMusicIds(state: JobState, feedback: string | null): string[] {
   return [...new Set([...(content?.musicSkipped ?? []), ...(content?.musicId ? [content.musicId] : [])])];
 }
 
-async function produceVideo(state: JobState, config: ProviderConfig, dataDir: string, source: VersionSource, feedback: string | null): Promise<ProducedPiece> {
+async function produceVideo(
+  state: JobState,
+  config: ProviderConfig,
+  dataDir: string,
+  source: VersionSource,
+  feedback: string | null,
+  report: (message: string) => void = () => {},
+): Promise<ProducedPiece> {
   loadSkill("editor");
   const script = approved<ScriptContent>(state, "script");
   const audio = approved<AudioContent>(state, "audio");
@@ -1381,15 +1405,27 @@ async function produceVideo(state: JobState, config: ProviderConfig, dataDir: st
     clips.push({ file: path.join(root, clip.file), seconds: clip.durationSeconds, model: clip.platform });
   }
   let grokNote = "Grok Imagine was not called. Mock mode and the fast test cut use title cards only.";
+  const grokGaps: string[] = [];
   if (state.job.mode === "live" && state.job.media === "full" && process.env.XAI_API_KEY) {
     const shots = selectBroll(board);
-    for (let index = 0; index < shots.length; index += 1) {
-      const relativeClip = `video/broll-v${version}-${index + 1}.mp4`;
-      const usage = await generateIllustrativeClip(config, illustrativePrompt(shots[index]!.picture), path.join(root, relativeClip));
-      clips.push({ file: path.join(root, relativeClip), seconds: 6, model: usage.model });
-      clipCosts.push(usage);
+    const illustrated = await illustrateGrokClips({
+      root,
+      version,
+      prompts: shots.map((shot) => illustrativePrompt(shot.picture)),
+      fetchImpl: config.fetchImpl,
+      sleep: config.sleep,
+      onProgress: report,
+    });
+    for (const clip of illustrated.files) {
+      clips.push({ file: clip.absolute, seconds: clip.seconds, model: clip.model });
+      clipCosts.push(videoUsage(clip.seconds, true));
     }
-    grokNote = `Grok Imagine made ${clips.length} illustrative clip${clips.length === 1 ? "" : "s"} of 6 seconds at 1080p. They are drawings that move, not match footage, and they contain no player likeness and no crest. Their own audio was discarded.`;
+    grokGaps.push(...illustrated.notes);
+    const made = illustrated.files.length;
+    const finished = made
+      ? `Grok Imagine made ${made} illustrative clip${made === 1 ? "" : "s"} of 6 seconds at 1080p. They are drawings that move, not match footage, and they contain no player likeness and no crest. Their own audio was discarded.`
+      : "Grok Imagine did not return a clip. The cut uses stills, Commons photos, and title cards.";
+    grokNote = [finished, ...grokGaps].join(" ");
   } else if (state.job.mode === "live" && state.job.media === "full") {
     grokNote = "XAI_API_KEY is not set, so the editor cut title cards instead of Grok Imagine clips. The narration is unchanged.";
   }
@@ -1466,6 +1502,12 @@ async function produceVideo(state: JobState, config: ProviderConfig, dataDir: st
         status: "warn",
         detail: content.previewNote,
       },
+      ...grokGaps.map((detail, index) => ({
+        id: `grok-gap-${index + 1}`,
+        label: "Grok Imagine clip replaced with a still",
+        status: "warn" as const,
+        detail,
+      })),
     ],
     costs: [localUsage("Picture cut assembled with ffmpeg on this machine. No stock footage was fetched."), ...clipCosts],
     events: ["Illustrated programme assembled. It is not an archive edit.", grokNote],
