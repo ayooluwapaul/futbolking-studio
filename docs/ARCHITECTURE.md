@@ -22,7 +22,7 @@ LangGraph's checkpointer is the right idea: a named graph, a stop before each hu
 One job id. Stages run in this order. After the script is approved, four stages run together: narration, storyboard, thumbnail concepts and metadata. The picture cut waits for the narration and the storyboard. The final thumbnails wait for the concepts. QA waits for everything else. The package waits for QA.
 
 ```
-research → topic → script
+trends → research → script
                       ├─ audio ─────────────┐
                       ├─ storyboard → clips ┼→ video ─┐
                       └─ thumbnail concepts ┼→ thumbnail ┴→ metadata → qa → package
@@ -32,8 +32,8 @@ Metadata waits until the picture and the thumbnails are approved, so the titles 
 
 | Stage | Desk | What it makes |
 | --- | --- | --- |
-| Research | Scriptwriter | Briefing, viral read, three topic shapes, sources, with citations from the search |
-| Topic | Scriptwriter | No model call. You pick the story |
+| Trend scout | Scriptwriter | Current football, clustered, then 8–12 story ideas with an estimated viral score. You pick one, and that idea becomes the brief |
+| Research | Scriptwriter | The chosen brief, deepened, with citations |
 | Script | Scriptwriter | 12–15 minute narration, then a separate fact-check model before you see it |
 | Audio | Voice-over | Full narration, aimed at 165–180 words a minute, names from a pronunciation dictionary |
 | Storyboard | Video editor | Shot list from the editor's brief. Archive shots are marked uncleared |
@@ -53,7 +53,8 @@ Each desk has its own brief in `src/studio/skills/`. The brief is read from disk
 
 | Desk | Quality-first tool | Why this one | What the mock does | Live environment variables |
 | --- | --- | --- | --- | --- |
-| Research | Claude Fable 5.2, plus Exa | Fable 5.2 is the highest supported research model on the December 2026 search boards and leads the AA-Omniscience index, which penalises a confident wrong answer. Exa returns the pages, so the pack can cite them | The studio library. The briefing says it did not search the web | `ANTHROPIC_API_KEY`, `STUDIO_RESEARCH_MODEL`, `EXA_API_KEY` (Tavily if Exa is unset) |
+| Trend scout | Claude Fable 5.2, plus Exa, Grok on X, YouTube, Reddit, and Google Trends when it answers | The desk only keeps items inside the time window, and it drops any idea that cannot cite two of them | A labelled sample pack. No network call | `STUDIO_TRENDS_MODEL`, `EXA_API_KEY`, `XAI_API_KEY`, optional `YOUTUBE_API_KEY`, `TREND_WINDOW_HOURS` |
+| Research | Claude Fable 5.2, plus Exa | Fable 5.2 is the highest supported research model on the December 2026 search boards and leads the AA-Omniscience index, which penalises a confident wrong answer. Exa returns the pages, so the pack can cite them | The studio library when the chosen idea is the sample Salah film. Otherwise a labelled draft of the brief you picked | `ANTHROPIC_API_KEY`, `STUDIO_RESEARCH_MODEL`, `EXA_API_KEY` (Tavily if Exa is unset) |
 | Script | Claude Fable 5.2 | Same model, its own brief: cold open in the first 30 seconds, pattern interrupts, 165–180 wpm, no invented quotes | The Salah film, or a labelled draft from your brief | `STUDIO_SCRIPT_MODEL` |
 | Fact-check | Gemini 4 Neon | A different lab from the writer. Neon leads the December 2026 search and deep-research boards, so it is the critic, not a second draft of the same voice | A labelled pass. No network call | `GEMINI_API_KEY`, `STUDIO_FACTCHECK_MODEL` |
 | Voice-over | ElevenLabs `eleven_v4`, stock voice `onwK4e9ZLuTAKqWW03F9` | v4 is the current quality model and it honours alias and phoneme pronunciation dictionaries. Multilingual v2 skips phoneme rules, which is how names get mangled. The reference is pace and warmth, not a clone | `espeak-ng` voice `en-gb-x-rp`, pitch lowered, with the same name list | `ELEVENLABS_API_KEY`, `ELEVENLABS_VOICE_ID`, `ELEVENLABS_MODEL` |

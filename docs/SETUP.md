@@ -33,7 +33,7 @@ Then:
 3. Leave that window open. The studio is running only while it is open.
 4. In the browser, go to [http://127.0.0.1:4317](http://127.0.0.1:4317).
 
-You should see a rundown. The demo film is already there, waiting on research. Click it.
+You should see an empty rundown. **Find trending topics** opens a production. In mock mode the first gate is a labelled sample list, not a live search.
 
 ## 2. Take the demo through the gates
 
@@ -41,14 +41,14 @@ The demo is the Salah story: Liverpool wanted him in January 2014, Chelsea signe
 
 At each blue-gold gate you can:
 
-- **Approve.** The next desk starts. On the topic gate, pick the story first. The tactical option is there so you can see the shape that lost the views, and refuse it.
+- **Approve.** The next desk starts. On trend scout, pick one idea first. The score is an estimate. Approving writes that idea into the brief the research desk then deepens.
 - **Request revision.** Write what you want changed. A blank box is not a revision.
 - **Regenerate.** A fresh pass. The old version stays, so you can compare.
 - **Send back.** Returns to an earlier stage. Everything that depended on it has to be approved again.
 - **Pause.** You can come back tomorrow. Nothing is spent while you are away.
 - **Cancel.** Stops the job. Files already made can still be downloaded.
 
-You will be asked twelve times: research, topic, script, audio, storyboard, clips, thumbnail concepts, metadata, video, thumbnail, QA, and the final package. On the clips gate, approve or reject each clip before you approve the stage. The narration, the storyboard, and the thumbnail concepts can be waiting together. Clips start after the storyboard is approved. Use the row of stages across the top.
+You will be asked twelve times: trend scout, research, script, audio, storyboard, clips, thumbnail concepts, metadata, video, thumbnail, QA, and the final package. On the clips gate, approve or reject each clip before you approve the stage. The narration, the storyboard, and the thumbnail concepts can be waiting together. Clips start after the storyboard is approved. Use the row of stages across the top.
 
 On the last gate, tick the sentence about publishing it yourself. There is no upload button. There will not be one.
 

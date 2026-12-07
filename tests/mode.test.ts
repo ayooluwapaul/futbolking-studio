@@ -30,10 +30,10 @@ describe("studio mode", () => {
 
   it("reports the first unfinished stage as the current one", () => {
     const stages = Object.fromEntries(STAGE_KEYS.map((key) => [key, { status: "pending" }]));
-    stages.research = { status: "approved" };
-    stages.topic = { status: "awaiting_approval" };
+    stages.trends = { status: "approved" };
+    stages.research = { status: "awaiting_approval" };
     const progress = stageProgress(stages);
-    expect(progress.label).toBe("Topic");
+    expect(progress.label).toBe("Research");
     expect(progress.index).toBe(2);
     expect(progress.total).toBe(STAGE_KEYS.length);
   });

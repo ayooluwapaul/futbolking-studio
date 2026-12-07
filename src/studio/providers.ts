@@ -141,6 +141,7 @@ export function providerPresence() {
     tavily: Boolean(process.env.TAVILY_API_KEY),
     pexels: Boolean(process.env.PEXELS_API_KEY),
     pixabay: Boolean(process.env.PIXABAY_API_KEY),
+    youtube: Boolean(process.env.YOUTUBE_API_KEY),
     llmBase: Boolean(process.env.LLM_BASE_URL),
     piper: Boolean(process.env.PIPER_BIN),
   };
@@ -157,6 +158,7 @@ const KEY_NAMES = {
   tavily: "TAVILY_API_KEY",
   pexels: "PEXELS_API_KEY",
   pixabay: "PIXABAY_API_KEY",
+  youtube: "YOUTUBE_API_KEY",
   llmBase: "LLM_BASE_URL",
   piper: "PIPER_BIN",
 } as const;

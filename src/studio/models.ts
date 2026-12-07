@@ -1,6 +1,7 @@
 /** Quality-first defaults, chosen 3 December 2026. Override any desk with its env var. */
 
 const DEFAULTS = {
+  trends: "claude-fable-5-2",
   research: "claude-fable-5-2",
   script: "claude-fable-5-2",
   factcheck: "gemini-4-neon",
@@ -11,6 +12,7 @@ const DEFAULTS = {
 } as const;
 
 const ENV: Record<keyof typeof DEFAULTS, string> = {
+  trends: "STUDIO_TRENDS_MODEL",
   research: "STUDIO_RESEARCH_MODEL",
   script: "STUDIO_SCRIPT_MODEL",
   factcheck: "STUDIO_FACTCHECK_MODEL",

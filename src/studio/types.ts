@@ -1,6 +1,6 @@
 export const STAGE_KEYS = [
+  "trends",
   "research",
-  "topic",
   "script",
   "audio",
   "storyboard",
@@ -16,9 +16,9 @@ export const STAGE_KEYS = [
 export type StageKey = (typeof STAGE_KEYS)[number];
 
 export const STAGE_DEPS: Record<StageKey, StageKey[]> = {
-  research: [],
-  topic: ["research"],
-  script: ["topic"],
+  trends: [],
+  research: ["trends"],
+  script: ["research"],
   audio: ["script"],
   storyboard: ["script"],
   clips: ["storyboard"],
@@ -33,8 +33,8 @@ export const STAGE_DEPS: Record<StageKey, StageKey[]> = {
 export type AgentId = "scriptwriter" | "voice" | "editor" | "thumbnail" | "qa" | "studio";
 
 export const STAGE_AGENT: Record<StageKey, AgentId> = {
+  trends: "scriptwriter",
   research: "scriptwriter",
-  topic: "scriptwriter",
   script: "scriptwriter",
   audio: "voice",
   storyboard: "editor",
@@ -48,8 +48,8 @@ export const STAGE_AGENT: Record<StageKey, AgentId> = {
 };
 
 export const STAGE_LABEL: Record<StageKey, string> = {
+  trends: "Trend scout",
   research: "Research",
-  topic: "Topic",
   script: "Script",
   audio: "Audio",
   storyboard: "Storyboard",
@@ -129,6 +129,48 @@ export type ResearchContent = {
   verifyBeforePublish: string[];
   modeNote: string;
   channelLessons: string[];
+};
+
+export type ShelfLife = "days" | "weeks" | "evergreen";
+
+export type TrendSource = {
+  publisher: string;
+  title: string;
+  url: string;
+  publishedAt: string;
+};
+
+export type ViralBreakdown = {
+  momentum: number;
+  recency: number;
+  demand: number;
+  fit: number;
+  evergreen: number;
+  rights: number;
+};
+
+export type TrendIdea = {
+  id: string;
+  title: string;
+  hook: string;
+  whyNow: string;
+  score: number;
+  breakdown: ViralBreakdown;
+  shelfLife: ShelfLife;
+  confidence: string;
+  estimateNote: string;
+  sources: TrendSource[];
+  sample: boolean;
+};
+
+export type TrendsContent = {
+  focus: string;
+  windowHours: number;
+  windowStartedAt: string;
+  ideas: TrendIdea[];
+  skipped: string[];
+  sample: boolean;
+  note: string;
 };
 
 export type TopicContent = {
@@ -315,6 +357,7 @@ export type PackageContent = {
 
 export type Deliverable =
   | ResearchContent
+  | TrendsContent
   | TopicContent
   | ScriptContent
   | AudioContent
@@ -382,8 +425,18 @@ export function blankStage(key: StageKey): StageState {
 }
 
 export function ensureStages(state: JobState): JobState {
+  const hadTrends = Boolean(state.stages.trends);
   for (const key of STAGE_KEYS) {
     if (!state.stages[key]) state.stages[key] = blankStage(key);
+  }
+  if (!state.job.focus) state.job.focus = "";
+  if (!state.job.windowHours) state.job.windowHours = 72;
+  const laterStarted = STAGE_KEYS.some((key) => key !== "trends" && state.stages[key].currentVersion != null);
+  if (!hadTrends && laterStarted) {
+    state.stages.trends.status = "approved";
+    state.stages.trends.currentVersion = 1;
+    state.stages.trends.approvedVersion = 1;
+    state.stages.trends.detail = "Opened before trend scout. The brief already on the job stands.";
   }
   return state;
 }
@@ -442,6 +495,8 @@ export type JobRecord = {
   media: "fast" | "full";
   status: JobStatus;
   chosenTopicId: string | null;
+  focus: string;
+  windowHours: number;
   favouriteConceptId: string | null;
   createdAt: string;
   updatedAt: string;

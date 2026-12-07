@@ -4,7 +4,7 @@ Mock mode does the whole path with no keys. "Automatic" here means the studio wi
 
 | Deliverable | Automatic in mock mode | Needs a paid tool for the quality version | Needs a person |
 | --- | --- | --- | --- |
-| Topic research and the viral read | Yes. The Salah demo is from the studio library and is labelled as such. A custom brief is labelled unverified | Exa (or Tavily) plus Claude Fable 5.2 | You choose the topic. You check every date |
+| Trend scout | Yes, as a labelled sample pack that is not this week's news | Exa, Grok with X search, YouTube when `YOUTUBE_API_KEY` is set, Reddit, Google Trends if it answers, Tavily if Exa is empty. Claude Fable 5.2 turns the dated items into ideas and drops any idea with fewer than two sources | You pick one idea. The score is an estimate, not a promise |
 | 12–15 minute script with sources | Yes, for the demo story. Custom briefs are a workshop draft in the house shape | Claude Fable 5.2, then Gemini 4 Neon as a critic that did not write it | You approve the words. A failed critic check is a fail, not a quiet pass |
 | Voice-over | Yes. Local British voice, paced at 165–180 wpm | ElevenLabs, stock voice only. Do not clone a broadcaster | You listen. You send it back if it rushes or sounds wrong |
 | Storyboard | Yes | Claude Fable 5.2, from the editor brief. It still cannot clear a clip | You accept which shots would need a licence |

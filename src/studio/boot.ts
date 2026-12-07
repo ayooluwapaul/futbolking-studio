@@ -14,7 +14,7 @@ export function getStudio(): Studio {
       media: process.env.STUDIO_MEDIA === "fast" ? "fast" : "full",
     });
     studio.recover();
-    if (studio.listJobs().length === 0 && process.env.STUDIO_SEED !== "0") {
+    if (studio.listJobs().length === 0 && process.env.STUDIO_SEED === "1") {
       const demo = studio.createJob({ demo: true, mode: "mock" });
       void studio.tick(demo.job.id);
     }

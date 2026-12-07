@@ -24,7 +24,7 @@ import {
   type StageKey,
   type StoryboardContent,
   type ThumbnailContent,
-  type TopicContent,
+  type TrendsContent,
   type VideoContent,
 } from "@/studio/types";
 
@@ -40,8 +40,8 @@ const STATUS_WORD: Record<string, string> = {
 };
 
 const STEPS: { id: string; key: StageKey; label: string; anchor: string }[] = [
+  { id: "trends", key: "trends", label: "Trend scout", anchor: "stage-panel" },
   { id: "research", key: "research", label: "Research", anchor: "stage-panel" },
-  { id: "topic", key: "topic", label: "Topic", anchor: "stage-panel" },
   { id: "script", key: "script", label: "Script", anchor: "stage-panel" },
   { id: "fact-check", key: "script", label: "Fact-check", anchor: "fact-check" },
   { id: "voice", key: "audio", label: "Voice", anchor: "stage-panel" },
@@ -61,7 +61,7 @@ export function JobDesk({ id }: { id: string }) {
   const [error, setError] = useState<string | null>(null);
   const [missing, setMissing] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [selected, setSelected] = useState<StageKey>("research");
+  const [selected, setSelected] = useState<StageKey>("trends");
   const [topicId, setTopicId] = useState<string>("");
   const [favouriteId, setFavouriteId] = useState<string>("");
   const [feedback, setFeedback] = useState("");
@@ -71,7 +71,7 @@ export function JobDesk({ id }: { id: string }) {
   const [viewVersion, setViewVersion] = useState<number | null>(null);
   const [panel, setPanel] = useState<"revise" | "reject" | null>(null);
   const [booted, setBooted] = useState(false);
-  const [stepFocus, setStepFocus] = useState("research");
+  const [stepFocus, setStepFocus] = useState("trends");
 
   async function load() {
     const response = await fetch(`/api/jobs/${id}`, { cache: "no-store" });
@@ -132,9 +132,9 @@ export function JobDesk({ id }: { id: string }) {
   }, [selected]);
 
   useEffect(() => {
-    if (selected !== "topic" || !version || topicId) return;
-    const content = version.content as TopicContent;
-    if (content.recommendedId) setTopicId(content.recommendedId);
+    if (selected !== "trends" || !version || topicId) return;
+    const content = version.content as TrendsContent;
+    if (content.ideas[0]) setTopicId(content.ideas[0].id);
   }, [selected, version, topicId]);
 
   if (missing) {
@@ -152,8 +152,8 @@ export function JobDesk({ id }: { id: string }) {
   const charged = job.costs.reduce((sum, cost) => sum + cost.chargedUsd, 0);
   const qa = selected === "qa" ? (version?.content as QaContent | undefined) : undefined;
   const qaFailed = Boolean(qa && !qa.passed);
-  const topicContent = selected === "topic" ? (version?.content as TopicContent | undefined) : undefined;
-  const chosenTopic = topicId || topicContent?.recommendedId || "";
+  const trendContent = selected === "trends" ? (version?.content as TrendsContent | undefined) : undefined;
+  const chosenTopic = topicId || trendContent?.ideas[0]?.id || "";
 
   async function act(body: Record<string, unknown>) {
     setBusy(true);
@@ -361,7 +361,7 @@ export function JobDesk({ id }: { id: string }) {
                   onClick={() =>
                     act({
                       action: "approve",
-                      chosenTopicId: selected === "topic" ? chosenTopic : undefined,
+                      chosenTopicId: selected === "trends" ? chosenTopic : undefined,
                       favouriteConceptId: selected === "thumbnail_concepts" ? favouriteId || undefined : undefined,
                       packageAck: ack,
                       overrideFailures: qaFailed,
@@ -471,6 +471,69 @@ function AgentCosts({ job }: { job: JobState }) {
   );
 }
 
+function TrendCards({ content, topicId, setTopicId }: { content: TrendsContent; topicId: string; setTopicId: (value: string) => void }) {
+  const [minScore, setMinScore] = useState(0);
+  const [shelf, setShelf] = useState<"all" | "days" | "weeks" | "evergreen">("all");
+  const ideas = [...content.ideas]
+    .filter((idea) => idea.score >= minScore && (shelf === "all" || idea.shelfLife === shelf))
+    .sort((a, b) => b.score - a.score);
+  return (
+    <div className="space-y-4">
+      <p className="text-sm text-muted">{content.note}</p>
+      <p className="text-sm text-muted">Window: last {content.windowHours} hours from {content.windowStartedAt}. The score is an estimate, not a guarantee.</p>
+      {content.sample && <p className="rounded-2xl border border-gold/40 bg-gold/10 px-3 py-2 text-sm">Sample trends. No network call was made.</p>}
+      <div className="flex flex-wrap items-end gap-4">
+        <label className="text-sm text-muted">
+          Minimum score {minScore}
+          <input className="mt-1 block" type="range" min={0} max={100} value={minScore} onChange={(event) => setMinScore(Number(event.target.value))} />
+        </label>
+        <label className="text-sm text-muted">
+          Shelf life
+          <select className="mt-1 block rounded-full border border-line bg-ink px-3 py-2" value={shelf} onChange={(event) => setShelf(event.target.value as typeof shelf)}>
+            <option value="all">All</option>
+            <option value="days">Days</option>
+            <option value="weeks">Weeks</option>
+            <option value="evergreen">Evergreen</option>
+          </select>
+        </label>
+      </div>
+      <div className="grid gap-3">
+        {ideas.map((idea) => (
+          <label key={idea.id} className={`rounded-2xl border p-4 ${topicId === idea.id ? "border-gold" : "border-line"}`}>
+            <span className="flex items-start gap-3">
+              <input type="radio" name="trend" checked={topicId === idea.id} onChange={() => setTopicId(idea.id)} />
+              <span className="min-w-0">
+                <span className="flex flex-wrap items-baseline justify-between gap-2">
+                  <span className="font-serif text-xl">{idea.title}</span>
+                  <span className="text-gold">{idea.score}/100</span>
+                </span>
+                <span className="mt-1 block text-sm">{idea.hook}</span>
+                <span className="mt-2 block text-sm text-muted">{idea.whyNow}</span>
+                <span className="mt-2 block text-xs text-muted">
+                  Momentum {idea.breakdown.momentum}/25 · Recency {idea.breakdown.recency}/20 · Demand {idea.breakdown.demand}/20 · Fit {idea.breakdown.fit}/15 · Evergreen {idea.breakdown.evergreen}/10 · Rights {idea.breakdown.rights}/10 · {idea.shelfLife}
+                </span>
+                <span className="mt-1 block text-xs text-muted">{idea.estimateNote} {idea.confidence}</span>
+                <details className="mt-2 text-sm">
+                  <summary className="cursor-pointer text-gold">Sources ({idea.sources.length})</summary>
+                  <ul className="mt-2 space-y-1">
+                    {idea.sources.map((source) => (
+                      <li key={source.url}>
+                        <a className="text-gold hover:underline" href={source.url} target="_blank" rel="noreferrer">{source.publisher}: {source.title}</a>
+                        <span className="text-muted"> · {source.publishedAt}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              </span>
+            </span>
+          </label>
+        ))}
+      </div>
+      {ideas.length === 0 && <p className="text-sm text-muted">Nothing matches those filters.</p>}
+    </div>
+  );
+}
+
 function Preview({
   id,
   selected,
@@ -524,27 +587,8 @@ function Preview({
       </div>
     );
   }
-  if (selected === "topic") {
-    const content = version.content as TopicContent;
-    return (
-      <div className="grid gap-3">
-        <p className="text-sm text-muted">{content.note}</p>
-        {content.topics.map((topic) => (
-          <label key={topic.id} className={`rounded-2xl border p-4 ${topicId === topic.id ? "border-gold" : "border-line"}`}>
-            <span className="flex items-start gap-3">
-              <input type="radio" name="topic" checked={(topicId || content.recommendedId) === topic.id} onChange={() => setTopicId(topic.id)} />
-              <span>
-                <span className="block font-serif text-xl">{topic.title}</span>
-                <span className="mt-1 block text-sm text-muted">
-                  {topic.shape} · {topic.viralScore}/100 {topic.recommended ? "· closest to the hits" : ""}
-                </span>
-                <span className="mt-2 block text-sm">{topic.why}</span>
-              </span>
-            </span>
-          </label>
-        ))}
-      </div>
-    );
+  if (selected === "trends") {
+    return <TrendCards content={version.content as TrendsContent} topicId={topicId} setTopicId={setTopicId} />;
   }
   if (selected === "script") {
     const content = version.content as ScriptContent;

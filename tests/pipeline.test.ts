@@ -38,8 +38,8 @@ async function untilSettled(app: Studio, id: string): Promise<JobState> {
 }
 
 const ORDER: { stage: StageKey; extra?: Record<string, unknown> }[] = [
+  { stage: "trends", extra: { chosenTopicId: "salah-wait" } },
   { stage: "research" },
-  { stage: "topic", extra: { chosenTopicId: "salah-wait" } },
   { stage: "script" },
   { stage: "audio" },
   { stage: "storyboard" },
@@ -102,8 +102,8 @@ describe("FutbolKing pipeline", () => {
     const revision = waiting.job.checkpointRevision;
     for (let i = 0; i < 4; i += 1) await app.tick(created.job.id);
     const again = app.getJob(created.job.id)!;
-    expect(again.stages.research.status).toBe("awaiting_approval");
-    expect(again.stages.research.approvedVersion).toBeNull();
+    expect(again.stages.trends.status).toBe("awaiting_approval");
+    expect(again.stages.trends.approvedVersion).toBeNull();
     expect(again.costs).toHaveLength(costs);
     expect(again.job.status).toBe("awaiting_approval");
     expect(again.job.checkpointRevision).toBeGreaterThanOrEqual(revision);
@@ -120,11 +120,11 @@ describe("FutbolKing pipeline", () => {
     first.close();
     const second = openStudio({ dataDir, media: "fast", sleep: async () => {} });
     const loaded = second.getJob(created.job.id)!;
-    expect(loaded.stages.research.status).toBe("awaiting_approval");
+    expect(loaded.stages.trends.status).toBe("awaiting_approval");
     expect(loaded.costs).toHaveLength(costs);
-    await second.act(created.job.id, { action: "approve", stage: "research" });
+    await second.act(created.job.id, { action: "approve", stage: "trends", chosenTopicId: "salah-wait" });
     const next = await untilSettled(second, created.job.id);
-    expect(next.stages.topic.status).toBe("awaiting_approval");
+    expect(next.stages.research.status).toBe("awaiting_approval");
     expect(next.costs.length).toBe(costs + 1);
     second.close();
   });
@@ -173,7 +173,7 @@ describe("FutbolKing pipeline", () => {
     await app.act(id, { action: "cancel" });
     const cancelled = await app.tick(id);
     expect(cancelled.job.status).toBe("cancelled");
-    expect(cancelled.stages.topic.status).not.toBe("awaiting_approval");
+    expect(cancelled.stages.trends.status).not.toBe("awaiting_approval");
     app.close();
   });
 
@@ -208,7 +208,7 @@ describe("FutbolKing pipeline", () => {
     const app = openStudio({ dataDir, media: "fast", sleep: async () => {}, faults: { llm: 2 } });
     const id = app.createJob({ demo: true }).job.id;
     const state = await untilSettled(app, id);
-    expect(state.stages.research.status).toBe("awaiting_approval");
+    expect(state.stages.trends.status).toBe("awaiting_approval");
     expect(state.events.some((event) => event.message.includes("recovered"))).toBe(true);
     app.close();
 
@@ -216,7 +216,7 @@ describe("FutbolKing pipeline", () => {
     dirs.push(failing.dataDir);
     const failId = failing.createJob({ demo: true }).job.id;
     const failed = await untilSettled(failing, failId);
-    expect(failed.stages.research.status).toBe("failed");
+    expect(failed.stages.trends.status).toBe("failed");
     expect(failed.job.status).toBe("needs_attention");
     expect(failed.stages.script.approvedVersion).toBeNull();
     failing.close();
