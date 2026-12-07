@@ -1,4 +1,5 @@
 import { collectEditorial, viralScore } from "../lib/trends/bigClubs";
+import { parseIdeasDocument } from "./model-json";
 import type { TrendIdea, TrendSource, TrendSubject } from "./types";
 
 export { viralScore };
@@ -63,13 +64,11 @@ export function sampleTrends(now = new Date()): { ideas: TrendIdea[]; note: stri
 }
 
 export function normaliseIdeas(text: string, allowed: TrendHit[], now: Date, hours: number): TrendIdea[] {
-  const start = text.indexOf("{");
-  const end = text.lastIndexOf("}");
-  if (start < 0 || end <= start) throw new Error("Trend JSON was missing.");
-  const parsed = JSON.parse(text.slice(start, end + 1)) as { ideas?: Partial<TrendIdea>[] };
+  const parsed = parseIdeasDocument(text);
   const urls = new Set(allowed.map((hit) => hit.url));
   const ideas: TrendIdea[] = [];
-  for (const [index, raw] of (parsed.ideas ?? []).entries()) {
+  for (const [index, raw] of parsed.ideas.entries()) {
+    if (!raw || typeof raw !== "object") continue;
     const sources = (raw.sources ?? [])
       .filter((source): source is TrendSource => Boolean(source?.url && source.title && source.publishedAt && urls.has(source.url)))
       .filter((source) => withinWindow(source.publishedAt, now, hours));
@@ -102,16 +101,17 @@ export function normaliseIdeas(text: string, allowed: TrendHit[], now: Date, hou
   return ideas.sort((a, b) => b.score - a.score).slice(0, 12);
 }
 
-function normaliseSubjects(raw: TrendSubject[] | undefined): TrendSubject[] {
+function normaliseSubjects(raw: { name?: string; kind?: string; role?: string; breakout?: string }[] | undefined): TrendSubject[] {
   if (!Array.isArray(raw)) return [];
   const kinds = new Set(["club", "nation", "league", "competition", "player", "manager"]);
   const roles = new Set(["primary", "opponent", "linked"]);
   return raw.flatMap((subject) => {
-    if (!subject?.name || !kinds.has(subject.kind) || !roles.has(subject.role)) return [];
+    if (!subject?.name || !subject.kind || !subject.role) return [];
+    if (!kinds.has(subject.kind) || !roles.has(subject.role)) return [];
     return [{
       name: subject.name.trim(),
-      kind: subject.kind,
-      role: subject.role,
+      kind: subject.kind as TrendSubject["kind"],
+      role: subject.role as TrendSubject["role"],
       breakout: subject.breakout?.trim() || undefined,
     }];
   });

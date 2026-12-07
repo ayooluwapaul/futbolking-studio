@@ -33,14 +33,13 @@ import { assembleVideo, ensureDir, estimateChars, measuredWpm, speakWithEspeak, 
 import { clipWindow, creditsFor, labelRisk, normaliseClipQueries, queriesFromStoryboard, trimClip } from "./clips";
 import { gatherLiveClips } from "./clip-fetch";
 import { gatherTrends } from "./trend-fetch";
-import { collectEditorial, editorialPrompt, MIN_TREND_IDEAS, searchFocus } from "../lib/trends/bigClubs";
+import { collectEditorial, editorialPrompt, MAX_TREND_PASSES, MIN_TREND_IDEAS, searchFocus } from "../lib/trends/bigClubs";
+import { askForJson, extractJson } from "./model-json";
 import { briefFromIdea, normaliseIdeas, sampleTrends, trendWindowHours } from "./trends";
 import { ancestors, dependents } from "./pipeline";
 import { renderCard, renderPoster } from "./poster";
 import {
   assertLiveCredentials,
-  completeText,
-  extractJson,
   generateIllustrativeClip,
   generateImage,
   localUsage,
@@ -708,23 +707,23 @@ async function runStage(state: JobState, key: StageKey, base: ProviderConfig, da
   const config: ProviderConfig = { ...base, mode: state.job.mode, faults: base.faults };
   const source = state.stages[key].queuedSource ?? "initial";
   const feedback = state.stages[key].queuedFeedback;
-  if (key === "trends") return [await produceTrends(state, config, source, feedback)];
-  if (key === "research") return [await produceResearch(state, config, source, feedback, lessons)];
-  if (key === "script") return produceScript(state, config, source, feedback);
+  if (key === "trends") return [await produceTrends(state, config, dataDir, source, feedback)];
+  if (key === "research") return [await produceResearch(state, config, dataDir, source, feedback, lessons)];
+  if (key === "script") return produceScript(state, config, dataDir, source, feedback);
   if (key === "audio") return produceAudio(state, config, dataDir, source, feedback);
-  if (key === "storyboard") return [await produceStoryboard(state, config, source, feedback)];
+  if (key === "storyboard") return [await produceStoryboard(state, config, dataDir, source, feedback)];
   if (key === "clips") return [await produceClips(state, config, dataDir, source, feedback)];
   if (key === "thumbnail_concepts" || key === "thumbnail") {
     return produceThumbs(state, config, dataDir, key, source, feedback);
   }
-  if (key === "metadata") return [await produceMetadata(state, config, source, feedback)];
+  if (key === "metadata") return [await produceMetadata(state, config, dataDir, source, feedback)];
   if (key === "video") return [await produceVideo(state, config, dataDir, source, feedback)];
   if (key === "qa") return [produceQa(state)];
   if (key === "package") return [await producePackage(state, dataDir)];
   throw new Error(`Unknown stage ${key}`);
 }
 
-async function produceTrends(state: JobState, config: ProviderConfig, source: VersionSource, feedback: string | null): Promise<ProducedPiece> {
+async function produceTrends(state: JobState, config: ProviderConfig, dataDir: string, source: VersionSource, feedback: string | null): Promise<ProducedPiece> {
   loadSkill("trends");
   const hours = state.job.windowHours || trendWindowHours();
   const now = new Date();
@@ -749,7 +748,7 @@ async function produceTrends(state: JobState, config: ProviderConfig, source: Ve
     const skipped = new Set<string>();
     const usages: Usage[] = [];
     let passes = 0;
-    for (let pass = 0; pass < 3; pass += 1) {
+    for (let pass = 0; pass < MAX_TREND_PASSES; pass += 1) {
       passes = pass + 1;
       const gathered = await gatherTrends({ fetchImpl: config.fetchImpl, focus: searchFocus(ownerFocus, pass), hours, now });
       for (const note of gathered.skipped) skipped.add(note);
@@ -764,14 +763,18 @@ async function produceTrends(state: JobState, config: ProviderConfig, source: Ve
         .map((hit, index) => `${index + 1}. ${hit.publishedAt} ${hit.publisher}: ${hit.title} ${hit.url}\n${hit.text}`)
         .join("\n\n");
       const droppedSoFar = collectEditorial(batches, ownerFocus).dropped;
-      const result = await completeText(
+      const result = await askForJson({
         config,
-        loadSkill("trends"),
-        `Window: last ${hours} hours, ending ${now.toISOString()}. Focus: ${ownerFocus || "all football"}. Owner note: ${feedback ?? "none"}.\n\n${editorialPrompt(ownerFocus, droppedSoFar)}\n\nDated items:\n${notes}`,
-        "trends",
-      );
-      usages.push(result.usage);
-      batches.push(normaliseIdeas(result.text, gathered.hits, now, hours));
+        system: loadSkill("trends"),
+        user: `Window: last ${hours} hours, ending ${now.toISOString()}. Focus: ${ownerFocus || "all football"}. Owner note: ${feedback ?? "none"}.\n\n${editorialPrompt(ownerFocus, droppedSoFar)}\n\nDated items:\n${notes}`,
+        kind: "trends",
+        dataDir,
+        jobId: state.job.id,
+        stage: "trends",
+        read: (text) => normaliseIdeas(text, gathered.hits, now, hours),
+      });
+      usages.push(...result.usages);
+      batches.push(result.value);
       if (collectEditorial(batches, ownerFocus).ideas.length >= MIN_TREND_IDEAS) break;
     }
     const desk = collectEditorial(batches, ownerFocus);
@@ -805,16 +808,25 @@ async function produceTrends(state: JobState, config: ProviderConfig, source: Ve
   };
 }
 
-async function produceResearch(state: JobState, config: ProviderConfig, source: VersionSource, feedback: string | null, lessons: string[]): Promise<ProducedPiece> {
+async function produceResearch(state: JobState, config: ProviderConfig, dataDir: string, source: VersionSource, feedback: string | null, lessons: string[]): Promise<ProducedPiece> {
   const call = await withRetry(config, "Research", async () => {
     if (config.mode === "mock") {
-      return { content: researchFor(state, feedback, lessons), usage: mockLlmUsage("research"), search: null as Usage | null };
+      return { content: researchFor(state, feedback, lessons), usages: [mockLlmUsage("research")] };
     }
     const web = await searchWeb(config, state.job.brief);
-    const result = await completeText(config, loadSkill("research"), researchPrompt(state.job.brief, web.notes, feedback), "research");
-    return { content: normaliseResearch(result.text, state), usage: result.usage, search: web.usage };
+    const result = await askForJson({
+      config,
+      system: loadSkill("research"),
+      user: researchPrompt(state.job.brief, web.notes, feedback),
+      kind: "research",
+      dataDir,
+      jobId: state.job.id,
+      stage: "research",
+      read: (text) => normaliseResearch(text, state),
+    });
+    return { content: result.value, usages: [...result.usages, web.usage].filter((item): item is Usage => item != null) };
   });
-  const costs = [call.value.usage, call.value.search].filter((item): item is Usage => item != null);
+  const costs = call.value.usages;
   return {
     source,
     feedback,
@@ -836,10 +848,10 @@ function researchFor(state: JobState, feedback: string | null, lessons: string[]
   return pack;
 }
 
-async function produceScript(state: JobState, config: ProviderConfig, source: VersionSource, feedback: string | null): Promise<ProducedPiece[]> {
+async function produceScript(state: JobState, config: ProviderConfig, dataDir: string, source: VersionSource, feedback: string | null): Promise<ProducedPiece[]> {
   const topic = chosenTopic(state);
   const pieces: ProducedPiece[] = [];
-  let script = await draftScript(state, config, topic, source, feedback);
+  let script = await draftScript(state, config, dataDir, topic, source, feedback);
   pieces.push(script);
   let guards = 0;
   while (
@@ -848,7 +860,7 @@ async function produceScript(state: JobState, config: ProviderConfig, source: Ve
   ) {
     guards += 1;
     const reason = hardFails(script.notes).map((check) => check.detail).join(" ");
-    script = await draftScript(state, config, topic, "auto_revision", reason);
+    script = await draftScript(state, config, dataDir, topic, "auto_revision", reason);
     pieces.push(script);
   }
   return pieces;
@@ -857,6 +869,7 @@ async function produceScript(state: JobState, config: ProviderConfig, source: Ve
 async function draftScript(
   state: JobState,
   config: ProviderConfig,
+  dataDir: string,
   topic: TopicCandidate,
   source: VersionSource,
   feedback: string | null,
@@ -867,14 +880,33 @@ async function draftScript(
         ? buildScript(topic, feedback, source === "regenerate")
         : composeCustomScript(topic, state.job.brief);
       content.factCheck = mockFactCheck();
-      return { content, usage: mockLlmUsage(source === "initial" ? "script" : "script-revision"), critic: mockLlmUsage("factcheck") };
+      return { content, usages: [mockLlmUsage(source === "initial" ? "script" : "script-revision"), mockLlmUsage("factcheck")] };
     }
-    const result = await completeText(config, loadSkill("script"), scriptPrompt(topic, state.job.brief, feedback), "script");
-    const content = normaliseScript(result.text, topic);
+    const result = await askForJson({
+      config,
+      system: loadSkill("script"),
+      user: scriptPrompt(topic, state.job.brief, feedback),
+      kind: source === "initial" ? "script" : "script-revision",
+      dataDir,
+      jobId: state.job.id,
+      stage: "script",
+      read: (text) => normaliseScript(text, topic),
+    });
+    const content = result.value;
     const research = approved<ResearchContent>(state, "research");
-    const critic = await completeText(config, loadSkill("factcheck"), factcheckPrompt(content, research.summary), "factcheck");
-    content.factCheck = normaliseFactCheck(critic.text, critic.usage.model);
-    return { content, usage: result.usage, critic: critic.usage };
+    const critic = await askForJson({
+      config,
+      system: loadSkill("factcheck"),
+      user: factcheckPrompt(content, research.summary),
+      kind: "factcheck",
+      dataDir,
+      jobId: state.job.id,
+      stage: "factcheck",
+      read: (text) => normaliseFactCheck(text, "fact-check"),
+    });
+    content.factCheck = critic.value;
+    content.factCheck.model = critic.usages.at(-1)?.model || content.factCheck.model;
+    return { content, usages: [...result.usages, ...critic.usages] };
   });
   const notes = [
     ...assessScript(call.value.content),
@@ -891,7 +923,7 @@ async function draftScript(
     content: call.value.content,
     assets: [],
     notes,
-    costs: [call.value.usage, call.value.critic],
+    costs: call.value.usages,
     events: [`Script draft, ${call.value.content.wordCount} spoken words. Fact-check: ${call.value.content.factCheck?.verdict ?? "unchecked"}.`],
   };
 }
@@ -970,16 +1002,25 @@ async function produceAudio(
   ];
 }
 
-async function produceStoryboard(state: JobState, config: ProviderConfig, source: VersionSource, feedback: string | null): Promise<ProducedPiece> {
+async function produceStoryboard(state: JobState, config: ProviderConfig, dataDir: string, source: VersionSource, feedback: string | null): Promise<ProducedPiece> {
   const script = approved<ScriptContent>(state, "script");
   const call = await withRetry(config, "Storyboard", async () => {
     if (config.mode === "mock") {
       const content = buildStoryboard(script);
       if (feedback?.trim()) content.summary = `${content.summary} Owner note: ${feedback.trim()}`;
-      return { content, usage: mockLlmUsage("storyboard") };
+      return { content, usages: [mockLlmUsage("storyboard")] };
     }
-    const result = await completeText(config, loadSkill("storyboard"), storyboardPrompt(script, feedback), "storyboard");
-    return { content: normaliseStoryboard(result.text, script), usage: result.usage };
+    const result = await askForJson({
+      config,
+      system: loadSkill("storyboard"),
+      user: storyboardPrompt(script, feedback),
+      kind: "storyboard",
+      dataDir,
+      jobId: state.job.id,
+      stage: "storyboard",
+      read: (text) => normaliseStoryboard(text, script),
+    });
+    return { content: result.value, usages: result.usages };
   });
   return {
     source,
@@ -987,7 +1028,7 @@ async function produceStoryboard(state: JobState, config: ProviderConfig, source
     content: call.value.content,
     assets: [],
     notes: [],
-    costs: [call.value.usage],
+    costs: call.value.usages,
     events: [`Storyboard has ${call.value.content.shots.length} shots. Archive shots are uncleared.`],
   };
 }
@@ -1007,15 +1048,19 @@ async function produceThumbs(
       const content = thumbnailDirection(topic, phase);
       if (state.job.favouriteConceptId && phase === "finals") content.direction += ` The owner favoured ${state.job.favouriteConceptId}.`;
       if (feedback?.trim()) content.direction += ` Revision: ${feedback.trim()}`;
-      return { content, usage: mockLlmUsage("thumbnail") };
+      return { content, usages: [mockLlmUsage("thumbnail")] };
     }
-    const result = await completeText(
+    const result = await askForJson({
       config,
-      loadSkill("thumbnail"),
-      thumbnailPrompt(topic, phase, feedback, state.job.favouriteConceptId),
-      "thumbnail",
-    );
-    return { content: normaliseThumbnails(result.text, topic, phase), usage: result.usage };
+      system: loadSkill("thumbnail"),
+      user: thumbnailPrompt(topic, phase, feedback, state.job.favouriteConceptId),
+      kind: "thumbnail",
+      dataDir,
+      jobId: state.job.id,
+      stage: key,
+      read: (text) => normaliseThumbnails(text, topic, phase),
+    });
+    return { content: result.value, usages: result.usages };
   });
   const content = designed.value.content;
   const version = (state.stages[key].currentVersion ?? 0) + 1;
@@ -1047,13 +1092,13 @@ async function produceThumbs(
       content,
       assets,
       notes: assessThumbnails(content),
-      costs: [designed.value.usage, usage],
+      costs: [...designed.value.usages, usage],
       events: [`${content.variants.length} ${phase} ready. One subject, two or three words.`],
     },
   ];
 }
 
-async function produceMetadata(state: JobState, config: ProviderConfig, source: VersionSource, feedback: string | null): Promise<ProducedPiece> {
+async function produceMetadata(state: JobState, config: ProviderConfig, dataDir: string, source: VersionSource, feedback: string | null): Promise<ProducedPiece> {
   const topic = chosenTopic(state);
   const script = approved<ScriptContent>(state, "script");
   const call = await withRetry(config, "Metadata", async () => {
@@ -1062,10 +1107,19 @@ async function produceMetadata(state: JobState, config: ProviderConfig, source: 
       if (feedback?.trim()) {
         content.titles = [{ text: feedback.trim().slice(0, 100), recommended: false, note: "Owner wording, still checked against the house rules." }, ...content.titles];
       }
-      return { content, usage: mockLlmUsage("metadata") };
+      return { content, usages: [mockLlmUsage("metadata")] };
     }
-    const result = await completeText(config, loadSkill("metadata"), metadataPrompt(script, topic, feedback), "metadata");
-    return { content: normaliseMetadata(result.text, script, topic), usage: result.usage };
+    const result = await askForJson({
+      config,
+      system: loadSkill("metadata"),
+      user: metadataPrompt(script, topic, feedback),
+      kind: "metadata",
+      dataDir,
+      jobId: state.job.id,
+      stage: "metadata",
+      read: (text) => normaliseMetadata(text, script, topic),
+    });
+    return { content: result.value, usages: result.usages };
   });
   const clips = approved<ClipsContent>(state, "clips");
   const creditBlock = clips.credits.trim();
@@ -1079,7 +1133,7 @@ async function produceMetadata(state: JobState, config: ProviderConfig, source: 
     content: call.value.content,
     assets: [],
     notes,
-    costs: [call.value.usage],
+    costs: call.value.usages,
     events: ["Titles, description, chapters and the licensing report are ready."],
   };
 }
@@ -1129,15 +1183,19 @@ async function produceClips(state: JobState, config: ProviderConfig, dataDir: st
       if (feedback?.trim()) {
         clips[0]!.title = `${clips[0]!.title} (${feedback.trim().slice(0, 80)})`;
       }
-      return { clips, usage: mockLlmUsage("clips") };
+      return { clips, usages: [mockLlmUsage("clips")] };
     }
-    const result = await completeText(
+    const result = await askForJson({
       config,
-      loadSkill("clips"),
-      `Storyboard:\n${board.shots.map((shot) => `${shot.number}. ${shot.picture} (${shot.rights})`).join("\n")}\nOwner feedback: ${feedback ?? "none"}`,
-      "clips",
-    );
-    const queries = normaliseClipQueries(result.text);
+      system: loadSkill("clips"),
+      user: `Storyboard:\n${board.shots.map((shot) => `${shot.number}. ${shot.picture} (${shot.rights})`).join("\n")}\nOwner feedback: ${feedback ?? "none"}`,
+      kind: "clips",
+      dataDir,
+      jobId: state.job.id,
+      stage: "clips",
+      read: (text) => normaliseClipQueries(text),
+    });
+    const queries = result.value;
     const clips = await gatherLiveClips({
       fetchImpl: config.fetchImpl,
       queries,
@@ -1146,7 +1204,7 @@ async function produceClips(state: JobState, config: ProviderConfig, dataDir: st
       now: nowIso(),
     });
     if (!clips.length) throw new Error("No clip was long enough to keep. Stock needs a key, and online clips need yt-dlp.");
-    return { clips, usage: result.usage };
+    return { clips, usages: result.usages };
   });
   const content: ClipsContent = {
     clips: call.value.clips,
@@ -1160,7 +1218,7 @@ async function produceClips(state: JobState, config: ProviderConfig, dataDir: st
     content,
     assets: content.clips.map((clip) => ({ path: clip.file, kind: "video" as const, bytes: statSync(path.join(root, clip.file)).size, label: clip.title })),
     notes: [],
-    costs: [call.value.usage],
+    costs: call.value.usages,
     events: [`${content.clips.length} clips are waiting. Decide each one. Approving the stage is not a yes for an unmarked clip.`],
   };
 }

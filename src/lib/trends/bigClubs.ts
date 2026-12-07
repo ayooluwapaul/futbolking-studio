@@ -15,6 +15,9 @@ export const EDITORIAL_LINE = "Big clubs & top nations only, type a team in Focu
 
 export const MIN_TREND_IDEAS = 8;
 
+/** Hard stop. A thin list is searched again, then the desk stops. It does not keep going. */
+export const MAX_TREND_PASSES = 3;
+
 /** Caps sum to 100. Reach is the fanbase part and is set in code from the lists below. */
 export const SCORE_CAPS = {
   momentum: 20,
