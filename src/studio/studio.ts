@@ -45,7 +45,10 @@ import {
   mockImageUsage,
   mockLlmUsage,
   mockVoiceUsage,
+  detectedKeyNames,
+  effectiveStudioMode,
   providerPresence,
+  toolPresence,
   searchWeb,
   videoUsage,
   withRetry,
@@ -199,7 +202,9 @@ export function openStudio(options: StudioOptions) {
   return {
     dataDir,
     providerStatus: () => ({
-      defaultMode: process.env.STUDIO_MODE === "live" ? "live" : "mock",
+      defaultMode: effectiveStudioMode(),
+      detectedKeys: detectedKeyNames(),
+      tools: toolPresence(),
       media: mediaDefault,
       ...providerPresence(),
       priceAsOf: "2026-12-03",
@@ -208,7 +213,7 @@ export function openStudio(options: StudioOptions) {
       const demo = Boolean(input.demo);
       const brief = (demo ? input.brief?.trim() || DEMO_BRIEF : input.brief?.trim() || "").trim();
       if (brief.length < 20) throw new StudioError(400, "Write a brief of at least a sentence. The studio will not invent a topic from nothing.");
-      const mode = input.mode ?? "mock";
+      const mode = input.mode ?? effectiveStudioMode();
       if (mode === "live") {
         try {
           assertLiveCredentials();

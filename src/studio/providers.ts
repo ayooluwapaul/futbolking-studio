@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { deskModel, imageModel, modelVendor, videoModel } from "./models";
 import { imageUsd, quoteLlm, ttsUsd, videoUsd } from "./pricing";
@@ -138,9 +139,51 @@ export function providerPresence() {
     fal: Boolean(process.env.FAL_KEY),
     exa: Boolean(process.env.EXA_API_KEY),
     tavily: Boolean(process.env.TAVILY_API_KEY),
+    pexels: Boolean(process.env.PEXELS_API_KEY),
+    pixabay: Boolean(process.env.PIXABAY_API_KEY),
     llmBase: Boolean(process.env.LLM_BASE_URL),
     piper: Boolean(process.env.PIPER_BIN),
   };
+}
+
+const KEY_NAMES = {
+  anthropic: "ANTHROPIC_API_KEY",
+  openai: "OPENAI_API_KEY",
+  google: "GEMINI_API_KEY",
+  xai: "XAI_API_KEY",
+  elevenlabs: "ELEVENLABS_API_KEY",
+  fal: "FAL_KEY",
+  exa: "EXA_API_KEY",
+  tavily: "TAVILY_API_KEY",
+  pexels: "PEXELS_API_KEY",
+  pixabay: "PIXABAY_API_KEY",
+  llmBase: "LLM_BASE_URL",
+  piper: "PIPER_BIN",
+} as const;
+
+export function effectiveStudioMode(value = process.env.STUDIO_MODE): "mock" | "live" {
+  return value === "live" ? "live" : "mock";
+}
+
+export function detectedKeyNames(): string[] {
+  const present = providerPresence();
+  return (Object.keys(KEY_NAMES) as (keyof typeof KEY_NAMES)[]).filter((key) => present[key]).map((key) => KEY_NAMES[key]);
+}
+
+export function toolPresence() {
+  return {
+    ffmpeg: hasBin("ffmpeg"),
+    ytdlp: hasBin("yt-dlp"),
+  };
+}
+
+function hasBin(name: string) {
+  try {
+    execFileSync("which", [name], { stdio: "ignore" });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function assertLiveCredentials() {

@@ -15,7 +15,7 @@ export function getStudio(): Studio {
     });
     studio.recover();
     if (studio.listJobs().length === 0 && process.env.STUDIO_SEED !== "0") {
-      const demo = studio.createJob({ demo: true });
+      const demo = studio.createJob({ demo: true, mode: "mock" });
       void studio.tick(demo.job.id);
     }
     globalStore.__futbolking = studio;

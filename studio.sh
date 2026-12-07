@@ -20,5 +20,6 @@ if [ "${#missing[@]}" -gt 0 ]; then
   echo "Mock mode can still open, but a live clip download needs both tools."
   echo "On a Mac: brew install ${missing[*]}"
 fi
-export STUDIO_MODE="${STUDIO_MODE:-mock}"
+# Do not set STUDIO_MODE here. Next.js reads .env and .env.local, and it will not
+# override a variable that is already exported. The app treats an unset value as mock.
 exec npm run studio

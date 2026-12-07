@@ -1,4 +1,5 @@
 import { getStudio } from "@/studio/boot";
+import { stageProgress } from "@/studio/pipeline";
 import { STAGE_KEYS, STAGE_LABEL } from "@/studio/types";
 
 export const dynamic = "force-dynamic";
@@ -6,19 +7,31 @@ export const runtime = "nodejs";
 
 export async function GET() {
   const studio = getStudio();
-  const jobs = studio.listJobs().map((state) => ({
-    id: state.job.id,
-    title: state.job.title,
-    status: state.job.status,
-    demo: state.job.demo,
-    mode: state.job.mode,
-    updatedAt: state.job.updatedAt,
-    createdAt: state.job.createdAt,
-    checkpointRevision: state.job.checkpointRevision,
-    waiting: STAGE_KEYS.filter((key) => state.stages[key].status === "awaiting_approval").map((key) => STAGE_LABEL[key]),
-    estimatedUsd: round(state.costs.reduce((sum, cost) => sum + cost.estimatedUsd, 0)),
-    chargedUsd: round(state.costs.reduce((sum, cost) => sum + cost.chargedUsd, 0)),
-  }));
+  const jobs = studio.listJobs().map((state) => {
+    const progress = stageProgress(state.stages);
+    const waitingStages = STAGE_KEYS.filter((key) => state.stages[key].status === "awaiting_approval").map((key) => ({
+      key,
+      label: STAGE_LABEL[key],
+    }));
+    return {
+      id: state.job.id,
+      title: state.job.title,
+      brief: state.job.brief,
+      status: state.job.status,
+      demo: state.job.demo,
+      mode: state.job.mode,
+      updatedAt: state.job.updatedAt,
+      createdAt: state.job.createdAt,
+      checkpointRevision: state.job.checkpointRevision,
+      waiting: waitingStages.map((stage) => stage.label),
+      waitingStages,
+      currentStage: progress.label,
+      stageIndex: progress.index,
+      stageTotal: progress.total,
+      estimatedUsd: round(state.costs.reduce((sum, cost) => sum + cost.estimatedUsd, 0)),
+      chargedUsd: round(state.costs.reduce((sum, cost) => sum + cost.chargedUsd, 0)),
+    };
+  });
   const notifications = studio
     .listJobs()
     .flatMap((state) => state.notifications.filter((note) => !note.read).map((note) => ({ ...note, title: state.job.title })))
