@@ -210,7 +210,7 @@ export function JobDesk({ id }: { id: string }) {
         {job.job.mode === "mock" ? " · this job is mock and stays mock" : " · this job is live"}. Updated {when(job.job.updatedAt)}.
       </p>
       {job.job.mode === "mock" && (
-        <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-gold/40 bg-gold/10 px-4 py-3 text-sm">
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-accent/40 bg-accent/10 px-4 py-3 text-sm">
           <p>This production is mock. It will not start using API keys. Open a separate live job if you want the providers.</p>
           <Button
             size="sm"
@@ -245,7 +245,7 @@ export function JobDesk({ id }: { id: string }) {
       {firstWaiting && (
         <a
           href="#gate-decision"
-          className="sticky top-16 z-20 mt-4 block rounded-2xl border border-gold bg-ink px-4 py-3 text-sm text-gold"
+          className="sticky top-16 z-20 mt-4 block rounded-2xl border border-accent bg-ink px-4 py-3 text-sm text-accent"
           onClick={(event) => {
             event.preventDefault();
             setSelected(firstWaiting);
@@ -270,10 +270,10 @@ export function JobDesk({ id }: { id: string }) {
                   setStepFocus(step.id);
                   requestAnimationFrame(() => document.getElementById(step.anchor)?.scrollIntoView({ behavior: "smooth", block: "start" }));
                 }}
-                className={`h-full w-full rounded-2xl border px-3 py-2 text-left ${active ? "border-gold bg-gold/10" : "border-line bg-panel"}`}
+                className={`h-full w-full rounded-2xl border px-3 py-2 text-left ${active ? "border-accent bg-accent/10" : "border-line bg-panel"}`}
               >
                 <span className="block text-[11px] uppercase tracking-[0.14em] text-muted">{step.label}</span>
-                <span className={`text-sm ${item.status === "awaiting_approval" ? "text-gold" : item.status === "failed" ? "text-clay" : "text-paper"}`}>
+                <span className={`text-sm ${item.status === "awaiting_approval" ? "text-accent" : item.status === "failed" ? "text-clay" : "text-paper"}`}>
                   {STATUS_WORD[item.status] ?? item.status}
                 </span>
               </button>
@@ -322,7 +322,7 @@ export function JobDesk({ id }: { id: string }) {
               </Button>
             </div>
           )}
-          {stage.status === "awaiting_approval" && <p className="mt-3 text-sm text-gold">{waitingFor(stage.waitingSince)}</p>}
+          {stage.status === "awaiting_approval" && <p className="mt-3 text-sm text-accent">{waitingFor(stage.waitingSince)}</p>}
           <div className="mt-5">
             {version ? (
               <Preview
@@ -461,7 +461,7 @@ function AgentCosts({ job }: { job: JobState }) {
             <li key={agent} className="flex items-center justify-between gap-2">
               <span>
                 {AGENT_LABEL[agent]}
-                {active ? <span className="block text-xs text-gold">Working now</span> : null}
+                {active ? <span className="block text-xs text-accent">Working now</span> : null}
               </span>
               <span>{money(estimate)}</span>
             </li>
@@ -483,7 +483,7 @@ function TrendCards({ content, topicId, setTopicId }: { content: TrendsContent; 
       <p className="text-sm text-muted">{content.note}</p>
       <p className="text-sm text-muted">Window: last {content.windowHours} hours from {content.windowStartedAt}. The score is an estimate, not a guarantee.</p>
       <p className="text-sm text-muted">{EDITORIAL_LINE}.</p>
-      {content.sample && <p className="rounded-2xl border border-gold/40 bg-gold/10 px-3 py-2 text-sm">Sample trends. No network call was made.</p>}
+      {content.sample && <p className="rounded-2xl border border-accent/40 bg-accent/10 px-3 py-2 text-sm">Sample trends. No network call was made.</p>}
       <div className="flex flex-wrap items-end gap-4">
         <label className="text-sm text-muted">
           Minimum score {minScore}
@@ -501,13 +501,13 @@ function TrendCards({ content, topicId, setTopicId }: { content: TrendsContent; 
       </div>
       <div className="grid gap-3">
         {ideas.map((idea) => (
-          <label key={idea.id} className={`rounded-2xl border p-4 ${topicId === idea.id ? "border-gold" : "border-line"}`}>
+          <label key={idea.id} className={`rounded-2xl border p-4 ${topicId === idea.id ? "border-accent" : "border-line"}`}>
             <span className="flex items-start gap-3">
               <input type="radio" name="trend" checked={topicId === idea.id} onChange={() => setTopicId(idea.id)} />
               <span className="min-w-0">
                 <span className="flex flex-wrap items-baseline justify-between gap-2">
                   <span className="font-serif text-xl">{idea.title}</span>
-                  <span className="text-gold">{idea.score}/100</span>
+                  <span className="rounded-full bg-gold px-2.5 py-0.5 text-sm font-medium text-ink">{idea.score}/100</span>
                 </span>
                 <span className="mt-1 block text-sm">{idea.hook}</span>
                 <span className="mt-2 block text-sm text-muted">{idea.whyNow}</span>
@@ -516,11 +516,11 @@ function TrendCards({ content, topicId, setTopicId }: { content: TrendsContent; 
                 </span>
                 <span className="mt-1 block text-xs text-muted">{idea.estimateNote} {idea.confidence}</span>
                 <details className="mt-2 text-sm">
-                  <summary className="cursor-pointer text-gold">Sources ({idea.sources.length})</summary>
+                  <summary className="cursor-pointer text-accent">Sources ({idea.sources.length})</summary>
                   <ul className="mt-2 space-y-1">
                     {idea.sources.map((source) => (
                       <li key={source.url}>
-                        <a className="text-gold hover:underline" href={source.url} target="_blank" rel="noreferrer">{source.publisher}: {source.title}</a>
+                        <a className="text-accent hover:underline" href={source.url} target="_blank" rel="noreferrer">{source.publisher}: {source.title}</a>
                         <span className="text-muted"> · {source.publishedAt}</span>
                       </li>
                     ))}
@@ -560,7 +560,7 @@ function Preview({
     const content = version.content as ResearchContent;
     return (
       <div className="space-y-4 text-sm leading-6">
-        <p className="text-gold">{content.modeNote}</p>
+        <p className="text-accent">{content.modeNote}</p>
         {content.channelLessons?.length > 0 && (
           <div>
             <h3 className="font-serif text-xl">What the last films taught the desk</h3>
@@ -656,7 +656,7 @@ function Preview({
         <p className="text-muted">{content.voiceNote}</p>
         {file && <audio controls src={`/api/jobs/${id}/assets/${file.path}`} preload="metadata" />}
         {file && (
-          <a className="text-gold" href={`/api/jobs/${id}/assets/${file.path}?download=1`}>
+          <a className="text-accent" href={`/api/jobs/${id}/assets/${file.path}?download=1`}>
             Download the narration
           </a>
         )}
@@ -707,7 +707,7 @@ function Preview({
             <article key={clip.id} className="rounded-2xl border border-line p-3">
               <div className="flex flex-wrap items-baseline justify-between gap-2">
                 <h3 className="font-serif text-xl">{clip.title}</h3>
-                <span className={clip.risk === "high" ? "text-clay" : clip.risk === "medium" ? "text-gold" : "text-olive"}>
+                <span className={clip.risk === "high" ? "text-clay" : clip.risk === "medium" ? "text-accent" : "text-olive"}>
                   {clip.risk} risk · {clip.decision}
                 </span>
               </div>
@@ -716,7 +716,7 @@ function Preview({
               </p>
               <p className="mt-1">{clip.riskReason}</p>
               <p className="mt-1">
-                <a className="text-gold" href={clip.sourceUrl} target="_blank" rel="noreferrer">
+                <a className="text-accent" href={clip.sourceUrl} target="_blank" rel="noreferrer">
                   Source
                 </a>
                 <span className="text-muted"> · downloaded {clip.downloadedAt}</span>
@@ -754,7 +754,7 @@ function Preview({
               <figcaption className="px-3 py-2 text-sm">
                 {variant.label}: {variant.overlayWords.join(" ")}
                 {selected === "thumbnail_concepts" && (
-                  <button className="ml-2 text-gold" type="button" onClick={() => setFavouriteId(variant.id)}>
+                  <button className="ml-2 text-accent" type="button" onClick={() => setFavouriteId(variant.id)}>
                     Favour this
                   </button>
                 )}
@@ -773,7 +773,7 @@ function Preview({
           {content.titles.map((title) => (
             <li key={title.text} className="border-b border-line py-2">
               <span className="font-serif text-lg text-paper">{title.text}</span>
-              {title.recommended ? <span className="ml-2 text-gold">Recommended</span> : null}
+              {title.recommended ? <span className="ml-2 text-accent">Recommended</span> : null}
               <span className="block text-muted">{title.note}</span>
             </li>
           ))}
@@ -802,7 +802,7 @@ function Preview({
         <p>{content.previewNote}</p>
         {file && <video controls src={`/api/jobs/${id}/assets/${file.path}`} preload="metadata" />}
         {file && (
-          <a className="text-gold" href={`/api/jobs/${id}/assets/${file.path}?download=1`}>
+          <a className="text-accent" href={`/api/jobs/${id}/assets/${file.path}?download=1`}>
             Download the programme
           </a>
         )}
@@ -817,7 +817,7 @@ function Preview({
         <ul className="mt-3 space-y-2">
           {content.checks.map((check) => (
             <li key={check.id} className="rounded-2xl border border-line px-3 py-2">
-              <span className={check.status === "fail" ? "text-clay" : check.status === "warn" ? "text-gold" : "text-olive"}>
+              <span className={check.status === "fail" ? "text-clay" : check.status === "warn" ? "text-accent" : "text-olive"}>
                 {check.status} · {check.label}
               </span>
               <span className="mt-1 block text-muted">{check.detail}</span>
@@ -838,7 +838,7 @@ function Preview({
         ))}
       </ol>
       {zip && (
-        <a className="mt-4 inline-block text-gold" href={`/api/jobs/${id}/assets/${zip.path}?download=1`}>
+        <a className="mt-4 inline-block text-accent" href={`/api/jobs/${id}/assets/${zip.path}?download=1`}>
           Download the full package
         </a>
       )}

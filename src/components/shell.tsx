@@ -66,7 +66,7 @@ function StudioNav() {
       </div>
       {jobId && (
         <p className="mt-3 flex min-w-0 items-center gap-2 text-sm">
-          <Link href="/" className="shrink-0 text-gold hover:text-gold-2">
+          <Link href="/" className="shrink-0 text-accent hover:text-accent-2">
             ← All productions
           </Link>
           <span className="text-muted">/</span>
@@ -81,7 +81,7 @@ function NavItem({ href, active, children }: { href: string; active: boolean; ch
   return (
     <Link
       href={href}
-      className={`rounded-full px-3 py-2 ${active ? "bg-gold text-[#1a1408]" : "text-paper hover:bg-white/5"}`}
+      className={`rounded-full px-3 py-2 ${active ? "bg-accent-fill text-white" : "text-paper hover:bg-white/5"}`}
     >
       {children}
     </Link>

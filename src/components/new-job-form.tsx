@@ -61,7 +61,7 @@ export function NewJobForm() {
 
   return (
     <main className="max-w-2xl">
-      <p className="text-xs uppercase tracking-[0.22em] text-gold">New production</p>
+      <p className="text-xs uppercase tracking-[0.22em] text-pitch">New production</p>
       <h1 className="mt-2 font-serif text-4xl tracking-tight">Find a story worth telling</h1>
       <p className="mt-3 text-muted">
         Trend scout looks at the last few days of football and ranks ideas by an estimated chance of travel. You pick one. A mock job uses labelled samples and never spends a key.
@@ -73,7 +73,7 @@ export function NewJobForm() {
         id="focus"
         value={focus}
         onChange={(event) => setFocus(event.target.value)}
-        className="mt-2 w-full rounded-2xl border border-line bg-panel px-4 py-3 outline-none focus:border-gold"
+        className="mt-2 w-full rounded-2xl border border-line bg-panel px-4 py-3 outline-none focus:border-accent"
         placeholder="Club, league, or player. Leave blank for all football."
       />
       <label className="mt-5 block text-sm text-muted" htmlFor="window">
@@ -86,14 +86,14 @@ export function NewJobForm() {
         max={336}
         value={windowHours}
         onChange={(event) => setWindowHours(Number(event.target.value) || 72)}
-        className="mt-2 w-32 rounded-2xl border border-line bg-panel px-4 py-3 outline-none focus:border-gold"
+        className="mt-2 w-32 rounded-2xl border border-line bg-panel px-4 py-3 outline-none focus:border-accent"
       />
       <fieldset className="mt-5">
         <legend className="text-sm text-muted">Providers</legend>
         {!mode && <p className="mt-2 text-sm text-muted">Reading the mode on this machine…</p>}
         {mode && (
           <div className="mt-2 flex flex-wrap gap-3">
-            <label className={`flex items-center gap-2 rounded-full border px-4 py-2 ${mode === "mock" ? "border-gold" : "border-line"}`}>
+            <label className={`flex items-center gap-2 rounded-full border px-4 py-2 ${mode === "mock" ? "border-accent" : "border-line"}`}>
               <input type="radio" name="mode" checked={mode === "mock"} onChange={() => setMode("mock")} />
               Mock, no keys
             </label>
@@ -131,7 +131,7 @@ export function NewJobForm() {
           value={brief}
           onChange={(event) => setBrief(event.target.value)}
           rows={6}
-          className="mt-2 w-full rounded-2xl border border-line bg-panel px-4 py-3 outline-none focus:border-gold"
+          className="mt-2 w-full rounded-2xl border border-line bg-panel px-4 py-3 outline-none focus:border-accent"
           placeholder="A sentence is enough. The research desk will deepen it."
         />
         <Button className="mt-4" variant="outline" disabled={busy || !mode || brief.trim().length < 20} onClick={() => submit(true)}>
