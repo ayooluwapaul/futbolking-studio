@@ -18,6 +18,19 @@ export function dependents(stage: StageKey): StageKey[] {
   return STAGE_KEYS.filter((key) => ancestors(key).includes(stage));
 }
 
+export type ApprovedRerun = "regenerate" | "restart" | "request_revision";
+
+/** Copy for the confirmation shown before an approved stage is made again. */
+export function approvedRerunNotice(stage: StageKey, action: ApprovedRerun): string {
+  const verb = action === "restart" ? "Restarting" : action === "request_revision" ? "Revising" : "Regenerating";
+  const later = dependents(stage).map((key) => STAGE_LABEL[key]);
+  const laterLine = later.length
+    ? `These later stages go back for approval: ${later.join(", ")}.`
+    : "No later stage depends on this one.";
+  const voice = stage === "script" || stage === "audio" ? " This will spend ElevenLabs characters and re-record the narration." : "";
+  return `${verb} ${STAGE_LABEL[stage]}.${voice} ${laterLine}`;
+}
+
 export function isEarlier(target: StageKey, from: StageKey): boolean {
   return ancestors(from).includes(target);
 }

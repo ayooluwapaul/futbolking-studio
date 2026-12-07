@@ -6,7 +6,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { EDITORIAL_LINE, SCORE_CAPS } from "@/lib/trends/bigClubs";
 import { money, waitingFor, when } from "@/lib/utils";
-import { ancestors } from "@/studio/pipeline";
+import { ancestors, approvedRerunNotice, type ApprovedRerun } from "@/studio/pipeline";
 import {
   AGENT_LABEL,
   STAGE_AGENT,
@@ -71,6 +71,7 @@ export function JobDesk({ id }: { id: string }) {
   const [overrideReason, setOverrideReason] = useState("");
   const [viewVersion, setViewVersion] = useState<number | null>(null);
   const [panel, setPanel] = useState<"revise" | "reject" | null>(null);
+  const [confirm, setConfirm] = useState<ApprovedRerun | null>(null);
   const [booted, setBooted] = useState(false);
   const [stepFocus, setStepFocus] = useState("trends");
 
@@ -129,6 +130,7 @@ export function JobDesk({ id }: { id: string }) {
   useEffect(() => {
     setViewVersion(null);
     setPanel(null);
+    setConfirm(null);
     setFeedback("");
   }, [selected]);
 
@@ -418,6 +420,54 @@ export function JobDesk({ id }: { id: string }) {
                   <Button size="sm" variant="danger" disabled={busy || !rejectTo} onClick={() => act({ action: "reject", toStage: rejectTo, feedback })}>
                     Send back
                   </Button>
+                </div>
+              )}
+            </div>
+          )}
+          {stage.status === "approved" && (
+            <div id="approved-actions" className="mt-6 scroll-mt-28 border-t border-line pt-4">
+              <p className="mb-2 text-sm text-muted">Approved. Making it again sends the later stages back for a decision.</p>
+              <div className="flex flex-wrap gap-2">
+                <Button size="sm" variant="outline" disabled={busy} onClick={() => setConfirm("regenerate")}>
+                  Regenerate
+                </Button>
+                <Button size="sm" variant="outline" disabled={busy} onClick={() => setConfirm("request_revision")}>
+                  Request revision
+                </Button>
+                <Button size="sm" variant="ghost" disabled={busy} onClick={() => setConfirm("restart")}>
+                  Restart stage
+                </Button>
+              </div>
+              {confirm && (
+                <div className="mt-3 rounded-2xl border border-line px-3 py-3 text-sm">
+                  <p>{approvedRerunNotice(selected, confirm)}</p>
+                  {confirm === "request_revision" && (
+                    <textarea
+                      id="approved-feedback"
+                      value={feedback}
+                      onChange={(event) => setFeedback(event.target.value)}
+                      rows={3}
+                      className="mt-2 w-full rounded-2xl border border-line bg-ink px-3 py-2"
+                      placeholder="What should change?"
+                    />
+                  )}
+                  <div className="mt-3 flex gap-2">
+                    <Button
+                      size="sm"
+                      disabled={busy || (confirm === "request_revision" && feedback.trim().length < 8)}
+                      onClick={() => {
+                        const action = confirm;
+                        setConfirm(null);
+                        if (action === "request_revision") void act({ action, feedback });
+                        else void act({ action });
+                      }}
+                    >
+                      Confirm
+                    </Button>
+                    <Button size="sm" variant="ghost" disabled={busy} onClick={() => setConfirm(null)}>
+                      Cancel
+                    </Button>
+                  </div>
                 </div>
               )}
             </div>
