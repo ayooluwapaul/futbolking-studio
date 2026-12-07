@@ -5,9 +5,37 @@ if ! command -v node >/dev/null 2>&1; then
   echo "Node.js 22 or newer is required. See docs/SETUP.md."
   exit 1
 fi
+
+lock_hash() {
+  if [ "$(uname)" = "Darwin" ]; then
+    shasum -a 256 package-lock.json | awk '{print $1}'
+  else
+    sha256sum package-lock.json | awk '{print $1}'
+  fi
+}
+
+need_install=0
 if [ ! -d node_modules ]; then
-  npm install
+  need_install=1
+elif [ -f package-lock.json ]; then
+  current="$(lock_hash)"
+  stored=""
+  if [ -f node_modules/.studio-lock-hash ]; then
+    stored="$(tr -d '[:space:]' < node_modules/.studio-lock-hash)"
+  fi
+  if [ "$stored" != "$current" ]; then
+    need_install=1
+  fi
 fi
+if [ "$need_install" -eq 1 ]; then
+  echo "Installing new packages…"
+  npm install
+  if [ -f package-lock.json ]; then
+    mkdir -p node_modules
+    printf '%s\n' "$(lock_hash)" > node_modules/.studio-lock-hash
+  fi
+fi
+
 missing=()
 if ! command -v ffmpeg >/dev/null 2>&1; then
   missing+=("ffmpeg")

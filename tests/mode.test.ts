@@ -1,5 +1,8 @@
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { assertInstalledDependencies } from "../src/studio/deps";
 import { stageProgress } from "../src/studio/pipeline";
 import { detectedKeyNames, effectiveStudioMode } from "../src/studio/providers";
 import { STAGE_KEYS } from "../src/studio/types";
@@ -26,6 +29,26 @@ describe("studio mode", () => {
     const script = readFileSync("studio.sh", "utf8");
     expect(script).not.toContain("STUDIO_MODE:-mock");
     expect(script).not.toContain("export STUDIO_MODE");
+  });
+
+  it("installs when the lockfile changes", () => {
+    const script = readFileSync("studio.sh", "utf8");
+    expect(script).toContain("Installing new packages…");
+    expect(script).toContain("node_modules/.studio-lock-hash");
+    expect(script).toContain("shasum -a 256");
+    expect(script).toContain("sha256sum");
+    expect(script).toContain("npm install");
+  });
+
+  it("tells you to run npm install when a dependency is missing", () => {
+    expect(() => assertInstalledDependencies()).not.toThrow();
+    const dir = mkdtempSync(path.join(tmpdir(), "fk-deps-"));
+    try {
+      writeFileSync(path.join(dir, "package.json"), JSON.stringify({ dependencies: { "package-that-is-not-installed": "1.0.0" } }));
+      expect(() => assertInstalledDependencies(dir)).toThrow(/npm install/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("reports the first unfinished stage as the current one", () => {

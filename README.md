@@ -10,6 +10,8 @@ Live clip search uses a Pexels key and a Pixabay key. Online clips also need `yt
 ./studio.sh
 ```
 
+`./studio.sh` runs `npm install` when `node_modules` is missing or `package-lock.json` has changed, and prints `Installing new packages…`. A pull that adds a dependency does not need a separate install. If a package is still missing, the studio says to run `npm install`.
+
 Then open [http://127.0.0.1:4317](http://127.0.0.1:4317). The first launch starts a demo film about how Liverpool lost Mohamed Salah in 2014 and agreed to sign him in 2017. Mock mode needs no API keys. You can play the narration, watch the illustrated opening, and download the package.
 
 ## Read next
