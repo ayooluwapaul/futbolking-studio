@@ -379,6 +379,12 @@ export type VideoContent = {
   musicId?: string;
   musicSkipped?: string[];
   photoCredits?: string[];
+  handoffFolder?: string;
+  handoffZip?: string;
+  packFiles?: string[];
+  warnings?: string[];
+  timingMethod?: "elevenlabs" | "estimated";
+  finalCut?: string;
 };
 
 export type QaCheck = {

@@ -18,7 +18,13 @@ Shots that need a real place can take a Wikimedia Commons photo, only when the l
 
 `./studio.sh` runs `npm install` when `node_modules` is missing or `package-lock.json` has changed, and prints `Installing new packages…`. A pull that adds a dependency does not need a separate install. If a package is still missing, the studio says to run `npm install`.
 
-Then open [http://127.0.0.1:4317](http://127.0.0.1:4317). The first launch starts a demo film about how Liverpool lost Mohamed Salah in 2014 and agreed to sign him in 2017. Mock mode needs no API keys. You can play the narration, watch the illustrated opening, and download the package.
+Then open [http://127.0.0.1:4317](http://127.0.0.1:4317). The first launch starts a demo film about how Liverpool lost Mohamed Salah in 2014 and agreed to sign him in 2017. Mock mode needs no API keys. You can play the narration and download the editor handoff pack. A person cuts the film. The studio does not auto-edit unless you turn on a rough preview.
+
+## Editor handoff
+
+The Video gate builds a folder, `data/jobs/<id>/handoff/v<n>/`, and a zip. It holds the narration as WAV and mp3, chapter times, a timed script, the shot list, approved photos, clips, music, thumbnails, captions, credits, and an editor brief. There is no NLE timeline. Download the zip, or open the folder on this machine. When the edit is finished, upload the mp4 on the same gate. QA and the package look for that file.
+
+`STUDIO_ROUGH_PREVIEW=1` makes a local stills preview. Grok Imagine stays off unless `STUDIO_GROK_PREVIEW=1` as well. A plain Retry on Video does not call ElevenLabs or xAI.
 
 ## Read next
 

@@ -20,6 +20,9 @@ const TYPES: Record<string, string> = {
   ".md": "text/markdown; charset=utf-8",
   ".txt": "text/plain; charset=utf-8",
   ".zip": "application/zip",
+  ".csv": "text/csv; charset=utf-8",
+  ".srt": "application/x-subrip; charset=utf-8",
+  ".pdf": "application/pdf",
 };
 
 export async function GET(request: Request, context: { params: Promise<{ id: string; path: string[] }> }) {
