@@ -29,7 +29,7 @@ You need three things installed.
 Then:
 
 1. Unzip the project, or clone it, and open a terminal in that folder. On a Mac that is Terminal. On Windows it is PowerShell.
-2. Run `./studio.sh` on a Mac or Linux. On Windows, run `npm install` once, then `npm run studio`.
+2. Run `./studio.sh` on a Mac or Linux. It installs packages when they are missing or the lockfile has changed. On Windows, run `npm install` once, then `npm run studio`.
 3. Leave that window open. The studio is running only while it is open.
 4. In the browser, go to [http://127.0.0.1:4317](http://127.0.0.1:4317).
 

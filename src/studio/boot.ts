@@ -1,4 +1,5 @@
 import path from "node:path";
+import { assertInstalledDependencies } from "./deps";
 import { openStudio, type Studio } from "./studio";
 
 const globalStore = globalThis as unknown as {
@@ -7,6 +8,7 @@ const globalStore = globalThis as unknown as {
 };
 
 export function getStudio(): Studio {
+  assertInstalledDependencies();
   if (!globalStore.__futbolking) {
     const dataDir = process.env.STUDIO_DATA_DIR || path.join(process.cwd(), "data");
     const studio = openStudio({
