@@ -84,7 +84,13 @@ export function HomeDesk() {
     const response = await fetch("/api/jobs", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ brief: job.brief, title: job.title, demo: job.demo, mode: "live" }),
+      body: JSON.stringify({
+        brief: job.brief,
+        title: job.title,
+        focus: job.title,
+        mode: "live",
+        ownBrief: job.brief.trim().length >= 20,
+      }),
     });
     const body = await response.json();
     setBusyId(null);
@@ -104,7 +110,7 @@ export function HomeDesk() {
           <p className="mt-3 max-w-xl text-muted">Nothing moves past a gate unless you say so, and nothing is uploaded to YouTube.</p>
         </div>
         <Link href="/jobs/new">
-          <Button>Start a new production</Button>
+          <Button>Find trending topics</Button>
         </Link>
       </header>
 
@@ -147,9 +153,9 @@ export function HomeDesk() {
           {jobs && jobs.length === 0 && (
             <div className="rounded-3xl border border-line bg-panel px-6 py-12 text-center">
               <p className="font-serif text-2xl">No productions yet</p>
-              <p className="mx-auto mt-2 max-w-sm text-sm text-muted">Open the Salah demo, or brief a new story.</p>
+              <p className="mx-auto mt-2 max-w-sm text-sm text-muted">Find what football is talking about, then pick one story.</p>
               <Link href="/jobs/new" className="mt-6 inline-block">
-                <Button>Start a new production</Button>
+                <Button>Find trending topics</Button>
               </Link>
             </div>
           )}

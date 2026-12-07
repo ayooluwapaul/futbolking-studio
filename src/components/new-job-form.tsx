@@ -4,15 +4,13 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 
-const DEMO =
-  "A single evergreen story in the shape of FutbolKing's best films: how Liverpool wanted Mohamed Salah in January 2014, how Chelsea signed him instead, and how the move to Liverpool was agreed on 22 June 2017. Cold open inside that first missed signing. No tactics board. No invented quotes.";
-
 type Providers = { defaultMode?: string; detectedKeys?: string[] };
 
 export function NewJobForm() {
   const router = useRouter();
-  const [brief, setBrief] = useState(DEMO);
-  const [title, setTitle] = useState("");
+  const [brief, setBrief] = useState("");
+  const [focus, setFocus] = useState("");
+  const [windowHours, setWindowHours] = useState(72);
   const [mode, setMode] = useState<"mock" | "live" | null>(null);
   const [keys, setKeys] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -36,14 +34,21 @@ export function NewJobForm() {
     };
   }, []);
 
-  async function submit(demo: boolean) {
+  async function submit(ownBrief: boolean) {
     if (!mode) return;
     setBusy(true);
     setError(null);
     const response = await fetch("/api/jobs", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ brief: demo ? DEMO : brief, title, demo, mode }),
+      body: JSON.stringify({
+        brief: ownBrief ? brief : "",
+        focus,
+        windowHours,
+        ownBrief,
+        demo: false,
+        mode,
+      }),
     });
     const body = await response.json();
     setBusy(false);
@@ -57,29 +62,31 @@ export function NewJobForm() {
   return (
     <main className="max-w-2xl">
       <p className="text-xs uppercase tracking-[0.22em] text-gold">New production</p>
-      <h1 className="mt-2 font-serif text-4xl tracking-tight">Brief the desk</h1>
+      <h1 className="mt-2 font-serif text-4xl tracking-tight">Find a story worth telling</h1>
       <p className="mt-3 text-muted">
-        One job number carries the film from research to the package. You are asked at every gate. A mock job never spends a key.
+        Trend scout looks at the last few days of football and ranks ideas by an estimated chance of travel. You pick one. A mock job uses labelled samples and never spends a key.
       </p>
-      <label className="mt-8 block text-sm text-muted" htmlFor="title">
-        Working title, if you have one
+      <label className="mt-8 block text-sm text-muted" htmlFor="focus">
+        Optional focus
       </label>
       <input
-        id="title"
-        value={title}
-        onChange={(event) => setTitle(event.target.value)}
+        id="focus"
+        value={focus}
+        onChange={(event) => setFocus(event.target.value)}
         className="mt-2 w-full rounded-2xl border border-line bg-panel px-4 py-3 outline-none focus:border-gold"
-        placeholder="Leave blank and the approved topic will name it"
+        placeholder="Club, league, or player. Leave blank for all football."
       />
-      <label className="mt-5 block text-sm text-muted" htmlFor="brief">
-        What should the film be about?
+      <label className="mt-5 block text-sm text-muted" htmlFor="window">
+        Time window, hours
       </label>
-      <textarea
-        id="brief"
-        value={brief}
-        onChange={(event) => setBrief(event.target.value)}
-        rows={8}
-        className="mt-2 w-full rounded-2xl border border-line bg-panel px-4 py-3 outline-none focus:border-gold"
+      <input
+        id="window"
+        type="number"
+        min={6}
+        max={336}
+        value={windowHours}
+        onChange={(event) => setWindowHours(Number(event.target.value) || 72)}
+        className="mt-2 w-32 rounded-2xl border border-line bg-panel px-4 py-3 outline-none focus:border-gold"
       />
       <fieldset className="mt-5">
         <legend className="text-sm text-muted">Providers</legend>
@@ -107,16 +114,30 @@ export function NewJobForm() {
           )}
         </div>
       )}
-      {mode === "mock" && <p className="mt-4 text-sm text-muted">This machine defaults to mock. The demo will not spend a key.</p>}
+      {mode === "mock" && <p className="mt-4 text-sm text-muted">This machine defaults to mock. Sample trends are labelled and do not use the network.</p>}
       {error && <p className="mt-4 text-sm text-clay">{error}</p>}
-      <div className="mt-6 flex flex-wrap gap-3">
-        <Button disabled={busy || !mode} onClick={() => submit(true)}>
-          Open the Salah demo
-        </Button>
-        <Button variant="outline" disabled={busy || !mode || brief.trim().length < 20} onClick={() => submit(false)}>
-          Open this brief
+      <div className="mt-6">
+        <Button disabled={busy || !mode} onClick={() => submit(false)}>
+          Find trending topics
         </Button>
       </div>
+      <details className="mt-6 rounded-2xl border border-line px-4 py-3">
+        <summary className="cursor-pointer text-sm text-muted">Write my own brief</summary>
+        <label className="mt-4 block text-sm text-muted" htmlFor="brief">
+          What should the film be about?
+        </label>
+        <textarea
+          id="brief"
+          value={brief}
+          onChange={(event) => setBrief(event.target.value)}
+          rows={6}
+          className="mt-2 w-full rounded-2xl border border-line bg-panel px-4 py-3 outline-none focus:border-gold"
+          placeholder="A sentence is enough. The research desk will deepen it."
+        />
+        <Button className="mt-4" variant="outline" disabled={busy || !mode || brief.trim().length < 20} onClick={() => submit(true)}>
+          Use this brief
+        </Button>
+      </details>
     </main>
   );
 }

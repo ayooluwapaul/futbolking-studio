@@ -34,7 +34,7 @@ async function untilSettled(app: Studio, id: string) {
   throw new Error(`still ${state.job.status}`);
 }
 
-const ORDER: StageKey[] = ["research", "topic", "script", "audio", "storyboard", "clips"];
+const ORDER: StageKey[] = ["trends", "research", "script", "audio", "storyboard", "clips"];
 
 async function approveTo(app: Studio, id: string, until: StageKey) {
   for (const stage of ORDER) {
@@ -51,7 +51,7 @@ async function approveTo(app: Studio, id: string, until: StageKey) {
       action: "approve",
       stage,
       actor: "Owner",
-      ...(stage === "topic" ? { chosenTopicId: "salah-wait" } : {}),
+      ...(stage === "trends" ? { chosenTopicId: "salah-wait" } : {}),
     });
     if (stage === until) return;
   }

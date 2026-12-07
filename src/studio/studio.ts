@@ -3,7 +3,6 @@ import { copyFileSync, mkdirSync, readdirSync, readFileSync, statSync, writeFile
 import path from "node:path";
 import { promisify } from "node:util";
 import {
-  DEMO_BRIEF,
   buildMetadata,
   buildScript,
   buildStoryboard,
@@ -33,6 +32,8 @@ import { voiceModel } from "./models";
 import { assembleVideo, ensureDir, estimateChars, measuredWpm, speakWithEspeak, stitchProgramme, wavDuration, writeOriginalBed, writePlaceholderClip, writeToneWav } from "./media";
 import { clipWindow, creditsFor, labelRisk, normaliseClipQueries, queriesFromStoryboard, trimClip } from "./clips";
 import { gatherLiveClips } from "./clip-fetch";
+import { gatherTrends } from "./trend-fetch";
+import { briefFromIdea, normaliseIdeas, sampleTrends, trendWindowHours } from "./trends";
 import { ancestors, dependents } from "./pipeline";
 import { renderCard, renderPoster } from "./poster";
 import {
@@ -83,7 +84,7 @@ import {
   type StoryboardContent,
   type ThumbnailContent,
   type TopicCandidate,
-  type TopicContent,
+  type TrendsContent,
   type VersionSource,
   type VideoContent,
 } from "./types";
@@ -209,12 +210,20 @@ export function openStudio(options: StudioOptions) {
       ...providerPresence(),
       priceAsOf: "2026-12-03",
     }),
-    createJob(input: { brief?: string; title?: string; demo?: boolean; mode?: "mock" | "live" }) {
+    createJob(input: { brief?: string; title?: string; demo?: boolean; mode?: "mock" | "live"; focus?: string; windowHours?: number; ownBrief?: boolean }) {
       const demo = Boolean(input.demo);
-      const brief = (demo ? input.brief?.trim() || DEMO_BRIEF : input.brief?.trim() || "").trim();
-      if (brief.length < 20) throw new StudioError(400, "Write a brief of at least a sentence. The studio will not invent a topic from nothing.");
+      const ownBrief = Boolean(input.ownBrief);
+      const brief = (input.brief?.trim() || (ownBrief ? "" : "")).trim();
+      if (ownBrief && brief.length < 20) throw new StudioError(400, "Write a brief of at least a sentence. The studio will not invent a topic from nothing.");
       const mode = input.mode ?? effectiveStudioMode();
-      if (mode === "live") {
+      if (mode === "live" && !ownBrief) {
+        try {
+          assertLiveCredentials();
+        } catch (error) {
+          throw new StudioError(400, error instanceof Error ? error.message : String(error));
+        }
+      }
+      if (mode === "live" && ownBrief) {
         try {
           assertLiveCredentials();
         } catch (error) {
@@ -223,13 +232,56 @@ export function openStudio(options: StudioOptions) {
       }
       const state = blankJob({
         id: jobCode(),
-        brief,
-        title: input.title?.trim() || (demo ? "How Liverpool Lost Mohamed Salah to Chelsea, Then Won Him Back" : "Untitled production"),
+        brief: ownBrief ? brief : input.focus?.trim() || "Football",
+        title: input.title?.trim() || (ownBrief ? brief.slice(0, 80) : "Trending football"),
         demo,
         mode,
         media: mediaDefault,
+        focus: input.focus?.trim() || (ownBrief ? brief : ""),
+        windowHours: input.windowHours ?? trendWindowHours(),
       });
-      pushEvent(state, null, "info", "Production opened. Nothing is approved, and nothing will be uploaded to YouTube.");
+      if (ownBrief) {
+        const ideaId = "owner-brief";
+        state.job.chosenTopicId = ideaId;
+        state.versions.push({
+          id: makeId("ver"),
+          stage: "trends",
+          version: 1,
+          source: "initial",
+          feedback: brief,
+          createdAt: nowIso(),
+          content: {
+            focus: brief,
+            windowHours: state.job.windowHours,
+            windowStartedAt: nowIso(),
+            ideas: [{
+              id: ideaId,
+              title: state.job.title,
+              hook: brief,
+              whyNow: "The owner wrote this brief. Trend scout did not search for it.",
+              score: 0,
+              breakdown: { momentum: 0, recency: 0, demand: 0, fit: 0, evergreen: 0, rights: 0 },
+              shelfLife: "weeks",
+              confidence: "This is the owner's brief, not a scored trend.",
+              estimateNote: "No viral score. The owner chose the story themselves.",
+              sources: [],
+              sample: false,
+            }],
+            skipped: [],
+            sample: false,
+            note: "Owner brief. The trend gate was the form, not a search.",
+          },
+          assets: [],
+          notes: [],
+        });
+        state.stages.trends.currentVersion = 1;
+        state.stages.trends.approvedVersion = 1;
+        state.stages.trends.status = "approved";
+        state.stages.trends.approvedAt = nowIso();
+        state.stages.trends.detail = "Owner wrote the brief.";
+        pushHistory(state, "Owner", "approve", "trends", 1, "Wrote their own brief.", null, null);
+      }
+      pushEvent(state, null, "info", ownBrief ? "Production opened from the owner's brief." : "Production opened on trend scout. Nothing is approved, and nothing will be uploaded to YouTube.");
       refresh(state);
       store.save(state);
       return state;
@@ -323,7 +375,7 @@ export function openStudio(options: StudioOptions) {
   };
 }
 
-function blankJob(seed: { id: string; brief: string; title: string; demo: boolean; mode: "mock" | "live"; media: "fast" | "full" }): JobState {
+function blankJob(seed: { id: string; brief: string; title: string; demo: boolean; mode: "mock" | "live"; media: "fast" | "full"; focus: string; windowHours: number }): JobState {
   const at = nowIso();
   const stages = {} as Record<StageKey, StageState>;
   for (const key of STAGE_KEYS) {
@@ -354,6 +406,8 @@ function blankJob(seed: { id: string; brief: string; title: string; demo: boolea
       media: seed.media,
       status: "queued",
       chosenTopicId: null,
+      focus: seed.focus,
+      windowHours: seed.windowHours,
       favouriteConceptId: null,
       createdAt: at,
       updatedAt: at,
@@ -484,15 +538,14 @@ function applyAction(state: JobState, input: ActionInput) {
     throw new StudioError(409, `${STAGE_LABEL[stageKey]} is not waiting for you.`);
   }
   if (input.action === "approve") {
-    if (stageKey === "topic") {
+    if (stageKey === "trends") {
       const chosen = input.chosenTopicId;
-      const content = currentContent<TopicContent>(state, "topic");
-      if (!chosen || !content.topics.some((topic) => topic.id === chosen)) {
-        throw new StudioError(400, "Choose one of the topics before you approve.");
-      }
-      state.job.chosenTopicId = chosen;
-      const topic = content.topics.find((item) => item.id === chosen)!;
-      state.job.title = topic.title;
+      const content = currentContent<TrendsContent>(state, "trends");
+      const idea = content.ideas.find((item) => item.id === chosen);
+      if (!idea) throw new StudioError(400, "Pick one idea before you approve. Waiting does not choose it.");
+      state.job.chosenTopicId = idea.id;
+      state.job.title = idea.title;
+      state.job.brief = briefFromIdea(idea);
     }
     if (stageKey === "thumbnail_concepts" && input.favouriteConceptId) {
       state.job.favouriteConceptId = input.favouriteConceptId;
@@ -653,8 +706,8 @@ async function runStage(state: JobState, key: StageKey, base: ProviderConfig, da
   const config: ProviderConfig = { ...base, mode: state.job.mode, faults: base.faults };
   const source = state.stages[key].queuedSource ?? "initial";
   const feedback = state.stages[key].queuedFeedback;
+  if (key === "trends") return [await produceTrends(state, config, source, feedback)];
   if (key === "research") return [await produceResearch(state, config, source, feedback, lessons)];
-  if (key === "topic") return [produceTopic(state)];
   if (key === "script") return produceScript(state, config, source, feedback);
   if (key === "audio") return produceAudio(state, config, dataDir, source, feedback);
   if (key === "storyboard") return [await produceStoryboard(state, config, source, feedback)];
@@ -667,6 +720,68 @@ async function runStage(state: JobState, key: StageKey, base: ProviderConfig, da
   if (key === "qa") return [produceQa(state)];
   if (key === "package") return [await producePackage(state, dataDir)];
   throw new Error(`Unknown stage ${key}`);
+}
+
+async function produceTrends(state: JobState, config: ProviderConfig, source: VersionSource, feedback: string | null): Promise<ProducedPiece> {
+  loadSkill("trends");
+  const hours = state.job.windowHours || trendWindowHours();
+  const now = new Date();
+  const call = await withRetry(config, "Trend scout", async () => {
+    if (config.mode === "mock" || state.job.mode === "mock") {
+      const sample = sampleTrends(now);
+      return {
+        content: {
+          focus: state.job.focus || "Football",
+          windowHours: hours,
+          windowStartedAt: new Date(now.getTime() - hours * 60 * 60 * 1000).toISOString(),
+          ideas: sample.ideas,
+          skipped: ["Mock mode did not search Exa, X, YouTube, Reddit, or Google Trends."],
+          sample: true,
+          note: feedback?.trim() ? `${sample.note} Owner note: ${feedback.trim()}` : sample.note,
+        } satisfies TrendsContent,
+        usage: mockLlmUsage("trends"),
+      };
+    }
+    const gathered = await gatherTrends({ fetchImpl: config.fetchImpl, focus: state.job.focus || state.job.brief, hours, now });
+    if (gathered.hits.length < 2) {
+      throw new Error("Not enough dated items in the window to invent a story from. Widen the window or add EXA_API_KEY, XAI_API_KEY, or TAVILY_API_KEY.");
+    }
+    const notes = gathered.hits
+      .slice(0, 24)
+      .map((hit, index) => `${index + 1}. ${hit.publishedAt} ${hit.publisher}: ${hit.title} ${hit.url}\n${hit.text}`)
+      .join("\n\n");
+    const result = await completeText(
+      config,
+      loadSkill("trends"),
+      `Window: last ${hours} hours, ending ${now.toISOString()}. Focus: ${state.job.focus || "all football"}. Owner note: ${feedback ?? "none"}.\n\nDated items:\n${notes}`,
+      "trends",
+    );
+    const ideas = normaliseIdeas(result.text, gathered.hits, now, hours);
+    if (!ideas.length) throw new Error("The model did not return an idea with two dated sources from the search. Nothing was invented to fill the list.");
+    return {
+      content: {
+        focus: state.job.focus,
+        windowHours: hours,
+        windowStartedAt: new Date(now.getTime() - hours * 60 * 60 * 1000).toISOString(),
+        ideas,
+        skipped: gathered.skipped,
+        sample: false,
+        note: "Every score is an estimate, not a guarantee. Ideas without two dated sources were dropped.",
+      } satisfies TrendsContent,
+      usage: result.usage,
+    };
+  });
+  return {
+    source,
+    feedback,
+    content: call.value.content,
+    assets: [],
+    notes: [],
+    costs: [call.value.usage],
+    events: [
+      call.attempts > 1 ? `Trend scout recovered after ${call.attempts} attempts.` : `${call.value.content.ideas.length} ideas ranked. The score is an estimate.`,
+    ],
+  };
 }
 
 async function produceResearch(state: JobState, config: ProviderConfig, source: VersionSource, feedback: string | null, lessons: string[]): Promise<ProducedPiece> {
@@ -691,30 +806,13 @@ async function produceResearch(state: JobState, config: ProviderConfig, source: 
 }
 
 function researchFor(state: JobState, feedback: string | null, lessons: string[] = []): ResearchContent {
-  const pack = state.job.demo || /salah/i.test(state.job.brief) ? demoResearch(MOCK_NOTE, lessons) : composeCustomResearch(state.job.brief);
+  const salah = state.job.chosenTopicId === "salah-wait" || /salah/i.test(state.job.brief);
+  const pack = salah ? demoResearch(MOCK_NOTE, lessons) : composeCustomResearch(state.job.brief);
   pack.channelLessons = lessons;
   if (feedback?.trim()) {
     pack.summary = `${pack.summary}\n\nRevision note from the owner: ${feedback.trim()}`;
   }
   return pack;
-}
-
-function produceTopic(state: JobState): ProducedPiece {
-  const research = approved<ResearchContent>(state, "research");
-  const content: TopicContent = {
-    topics: research.topics,
-    recommendedId: research.topics.find((topic) => topic.recommended)?.id ?? research.topics[0]!.id,
-    note: "Approving a topic does not call a model. It locks the story the later stages must follow.",
-  };
-  return {
-    source: "initial",
-    feedback: null,
-    content,
-    assets: [],
-    notes: [],
-    costs: [localUsage("Topic gate is a human choice. No model call.")],
-    events: ["Topics are ready to choose."],
-  };
 }
 
 async function produceScript(state: JobState, config: ProviderConfig, source: VersionSource, feedback: string | null): Promise<ProducedPiece[]> {
