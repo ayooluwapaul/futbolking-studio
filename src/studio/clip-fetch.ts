@@ -5,7 +5,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { creditsFor, labelRisk, platformFromUrl, trimClip, type ClipQuery } from "./clips";
 import { trimMutedClip } from "./media";
-import type { FetchLike } from "./providers";
+import { throwProviderError, type FetchLike } from "./providers";
 import type { SourcedClip } from "./types";
 
 const exec = promisify(execFile);
@@ -80,7 +80,7 @@ async function pexels(fetchImpl: FetchLike, query: ClipQuery): Promise<Hit[]> {
   const response = await fetchImpl(`https://api.pexels.com/videos/search?query=${encodeURIComponent(query.query)}&per_page=2`, {
     headers: { authorization: process.env.PEXELS_API_KEY ?? "" },
   });
-  if (!response.ok) throw new Error(`Pexels returned ${response.status}.`);
+  if (!response.ok) await throwProviderError(response, "Pexels");
   const body = (await response.json()) as {
     videos?: { url?: string; duration?: number; user?: { name?: string }; video_files?: { link?: string; width?: number }[] }[];
   };
@@ -106,7 +106,7 @@ async function pixabay(fetchImpl: FetchLike, query: ClipQuery): Promise<Hit[]> {
   const response = await fetchImpl(
     `https://pixabay.com/api/videos/?key=${encodeURIComponent(process.env.PIXABAY_API_KEY ?? "")}&q=${encodeURIComponent(query.query)}&per_page=3`,
   );
-  if (!response.ok) throw new Error(`Pixabay returned ${response.status}.`);
+  if (!response.ok) await throwProviderError(response, "Pixabay");
   const body = (await response.json()) as {
     hits?: { pageURL?: string; duration?: number; user?: string; videos?: Record<string, { url?: string; width?: number }> }[];
   };
@@ -159,7 +159,7 @@ async function youtubeSearch(query: ClipQuery): Promise<Hit[]> {
 async function download(fetchImpl: FetchLike, hit: Hit, rawPath: string): Promise<string> {
   if (hit.platform === "pexels" || hit.platform === "pixabay") {
     const response = await fetchImpl(hit.downloadUrl);
-    if (!response.ok) throw new Error(`${hit.platform} download returned ${response.status}.`);
+    if (!response.ok) await throwProviderError(response, `${hit.platform} download`);
     const bytes = Buffer.from(await response.arrayBuffer());
     const { writeFileSync } = await import("node:fs");
     const file = `${rawPath}.mp4`;

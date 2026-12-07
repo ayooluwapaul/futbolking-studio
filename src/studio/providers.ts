@@ -109,6 +109,35 @@ export function localUsage(detail: string): Usage {
   };
 }
 
+export class ProviderRequestError extends Error {
+  readonly status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = "ProviderRequestError";
+    this.status = status;
+  }
+}
+
+export function fatalClientStatus(status: number): boolean {
+  return status === 400 || status === 401 || status === 403 || status === 404;
+}
+
+export async function throwProviderError(response: Response, name: string): Promise<never> {
+  let detail = "";
+  try {
+    const raw = await response.text();
+    const body = JSON.parse(raw) as { error?: { message?: string } | string; message?: string };
+    if (typeof body.error === "string") detail = body.error;
+    else if (body.error && typeof body.error.message === "string") detail = body.error.message;
+    else if (typeof body.message === "string") detail = body.message;
+  } catch {
+    detail = "";
+  }
+  const message = detail ? `${name} returned ${response.status}: ${detail}` : `${name} returned ${response.status}.`;
+  throw new ProviderRequestError(message, response.status);
+}
+
 export async function withRetry<T>(config: ProviderConfig, label: string, fn: () => Promise<T>): Promise<{ value: T; attempts: number }> {
   let last: unknown;
   for (let attempt = 1; attempt <= 3; attempt += 1) {
@@ -120,6 +149,7 @@ export async function withRetry<T>(config: ProviderConfig, label: string, fn: ()
       const value = await fn();
       return { value, attempts: attempt };
     } catch (error) {
+      if (error instanceof ProviderRequestError && fatalClientStatus(error.status)) throw error;
       last = error;
       if (attempt === 3) break;
       await config.sleep(attempt === 1 ? 50 : 100);
@@ -362,7 +392,15 @@ async function anthropic(config: ProviderConfig, system: string, user: string, k
       model,
       max_tokens: maxOutputTokens(kind),
       system,
-      messages: [{ role: "user", content: user }],
+      messages: [
+        {
+          role: "user",
+          content:
+            kind === "trends"
+              ? `${user}\n\nCall the record_ideas tool with the ideas. If you do not call a tool, return only the JSON object.`
+              : user,
+        },
+      ],
       ...(kind === "trends"
         ? {
             tools: [
@@ -372,18 +410,17 @@ async function anthropic(config: ProviderConfig, system: string, user: string, k
                 input_schema: TREND_JSON_SCHEMA,
               },
             ],
-            tool_choice: { type: "tool", name: "record_ideas" },
+            tool_choice: { type: "auto" },
           }
         : {}),
     }),
   });
-  if (!response.ok) throw new Error(`Anthropic returned ${response.status}.`);
+  if (!response.ok) await throwProviderError(response, "Anthropic");
   const body = (await response.json()) as {
     content?: { type?: string; text?: string; input?: unknown }[];
     usage?: { input_tokens?: number; output_tokens?: number };
   };
-  const tool = body.content?.find((part) => part.type === "tool_use" && part.input);
-  const text = tool?.input ? JSON.stringify(tool.input) : body.content?.map((part) => part.text ?? "").join("\n") ?? "";
+  const text = anthropicText(body.content);
   const inputTokens = body.usage?.input_tokens ?? 0;
   const outputTokens = body.usage?.output_tokens ?? 0;
   return {
@@ -414,7 +451,7 @@ async function gemini(config: ProviderConfig, system: string, user: string, kind
       }),
     },
   );
-  if (!response.ok) throw new Error(`Gemini returned ${response.status}.`);
+  if (!response.ok) await throwProviderError(response, "Gemini");
   const body = (await response.json()) as {
     candidates?: { content?: { parts?: { text?: string }[] } }[];
     usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
@@ -470,7 +507,7 @@ async function openaiCompatible(
         : {}),
     }),
   });
-  if (!response.ok) throw new Error(`Language model returned ${response.status}.`);
+  if (!response.ok) await throwProviderError(response, "Language model");
   const body = (await response.json()) as {
     choices?: { message?: { content?: string } }[];
     usage?: { prompt_tokens?: number; completion_tokens?: number };
@@ -514,7 +551,7 @@ async function exaSearch(config: ProviderConfig, query: string): Promise<{ notes
       contents: { text: { maxCharacters: 900 } },
     }),
   });
-  if (!response.ok) throw new Error(`Exa returned ${response.status}.`);
+  if (!response.ok) await throwProviderError(response, "Exa");
   const body = (await response.json()) as { results?: { title?: string; url?: string; text?: string }[] };
   const notes = (body.results ?? [])
     .map((result, index) => `${index + 1}. ${result.title ?? ""} ${result.url ?? ""}\n${result.text ?? ""}`)
@@ -545,7 +582,7 @@ async function tavilySearch(config: ProviderConfig, query: string): Promise<{ no
       search_depth: "advanced",
     }),
   });
-  if (!response.ok) throw new Error(`Tavily returned ${response.status}.`);
+  if (!response.ok) await throwProviderError(response, "Tavily");
   const body = (await response.json()) as { results?: { title?: string; url?: string; content?: string }[] };
   const notes = (body.results ?? [])
     .map((result, index) => `${index + 1}. ${result.title ?? ""} ${result.url ?? ""}\n${result.content ?? ""}`)
@@ -577,7 +614,7 @@ export async function generateImage(config: ProviderConfig, prompt: string): Pro
       headers: { authorization: `Bearer ${process.env.OPENAI_API_KEY}`, "content-type": "application/json" },
       body: JSON.stringify({ model, prompt: safe, size: "1536x1024" }),
     });
-    if (!response.ok) throw new Error(`Image model returned ${response.status}.`);
+    if (!response.ok) await throwProviderError(response, "Image model");
     const body = (await response.json()) as { data?: { b64_json?: string }[] };
     const b64 = body.data?.[0]?.b64_json;
     if (!b64) throw new Error("Image model returned no picture.");
@@ -590,12 +627,12 @@ export async function generateImage(config: ProviderConfig, prompt: string): Pro
       headers: { authorization: `Key ${process.env.FAL_KEY}`, "content-type": "application/json" },
       body: JSON.stringify({ prompt: safe, image_size: "landscape_16_9" }),
     });
-    if (!response.ok) throw new Error(`Image model returned ${response.status}.`);
+    if (!response.ok) await throwProviderError(response, "Image model");
     const body = (await response.json()) as { images?: { url?: string }[]; image?: { url?: string } };
     const url = body.images?.[0]?.url ?? body.image?.url;
     if (!url) throw new Error("Image model returned no picture.");
     const image = await config.fetchImpl(url);
-    if (!image.ok) throw new Error(`Image download returned ${image.status}.`);
+    if (!image.ok) await throwProviderError(image, "Image download");
     return Buffer.from(await image.arrayBuffer());
   }
   throw new Error("Live thumbnails need OPENAI_API_KEY for GPT Image, or FAL_KEY. Mock mode paints original posters without a key.");
@@ -630,7 +667,7 @@ export async function generateIllustrativeClip(
       resolution: "1080p",
     }),
   });
-  if (!started.ok) throw new Error(`Grok Imagine returned ${started.status}.`);
+  if (!started.ok) await throwProviderError(started, "Grok Imagine");
   const startBody = (await started.json()) as { request_id?: string };
   if (!startBody.request_id) throw new Error("Grok Imagine returned no request id.");
   for (let attempt = 0; attempt < 40; attempt += 1) {
@@ -638,12 +675,12 @@ export async function generateIllustrativeClip(
     const polled = await config.fetchImpl(`https://api.x.ai/v1/videos/${startBody.request_id}`, {
       headers: { authorization: `Bearer ${process.env.XAI_API_KEY}` },
     });
-    if (!polled.ok) throw new Error(`Grok Imagine poll returned ${polled.status}.`);
+    if (!polled.ok) await throwProviderError(polled, "Grok Imagine poll");
     const body = (await polled.json()) as { status?: string; video?: { url?: string }; error?: string };
     if (body.status === "failed") throw new Error(body.error || "Grok Imagine failed to make the clip.");
     if (body.status === "done" && body.video?.url) {
       const video = await config.fetchImpl(body.video.url);
-      if (!video.ok) throw new Error(`Grok Imagine download returned ${video.status}.`);
+      if (!video.ok) await throwProviderError(video, "Grok Imagine download");
       writeFileSync(file, Buffer.from(await video.arrayBuffer()));
       return videoUsage(duration, true);
     }
@@ -665,6 +702,17 @@ function usageFor(kind: string, provider: string, model: string, inputTokens: nu
       ? `Live call, ${kind}. Estimate from the published list price, not an invoice.`
       : `Live call, ${kind}, on ${model}. This model is not in the price table, so the estimate is $0 rather than a made-up rate.`,
   };
+}
+
+function anthropicText(content: { type?: string; text?: string; input?: unknown }[] | undefined): string {
+  const blocks = content ?? [];
+  const tool = blocks.find((part) => part.type === "tool_use" && part.input !== undefined && part.input !== null);
+  if (tool?.input !== undefined) return JSON.stringify(tool.input);
+  return blocks
+    .filter((part) => part.type !== "thinking" && part.type !== "redacted_thinking")
+    .map((part) => (part.type === "text" || !part.type ? part.text ?? "" : ""))
+    .filter(Boolean)
+    .join("\n");
 }
 
 function round(n: number): number {

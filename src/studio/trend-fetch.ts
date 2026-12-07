@@ -1,5 +1,5 @@
 import { parseModelJson } from "./model-json";
-import type { FetchLike } from "./providers";
+import { throwProviderError, type FetchLike } from "./providers";
 import { filterHits, type TrendHit } from "./trends";
 
 export async function gatherTrends(options: {
@@ -52,7 +52,7 @@ async function exa(fetchImpl: FetchLike, focus: string, since: Date): Promise<Tr
       contents: { text: { maxCharacters: 400 } },
     }),
   });
-  if (!response.ok) throw new Error(`Exa returned ${response.status}.`);
+  if (!response.ok) await throwProviderError(response, "Exa");
   const body = (await response.json()) as { results?: { title?: string; url?: string; publishedDate?: string; text?: string }[] };
   return (body.results ?? []).flatMap((item) => {
     if (!item.url || !item.title || !item.publishedDate) return [];
@@ -73,7 +73,7 @@ async function tavily(fetchImpl: FetchLike, focus: string): Promise<TrendHit[]> 
       days: 3,
     }),
   });
-  if (!response.ok) throw new Error(`Tavily returned ${response.status}.`);
+  if (!response.ok) await throwProviderError(response, "Tavily");
   const body = (await response.json()) as { results?: { title?: string; url?: string; content?: string; published_date?: string }[] };
   return (body.results ?? []).flatMap((item) => {
     if (!item.url || !item.title || !item.published_date) return [];
@@ -103,7 +103,7 @@ async function grok(fetchImpl: FetchLike, focus: string, since: Date, now: Date)
       },
     }),
   });
-  if (!response.ok) throw new Error(`Grok returned ${response.status}.`);
+  if (!response.ok) await throwProviderError(response, "Grok");
   const body = (await response.json()) as { choices?: { message?: { content?: string } }[] };
   const text = body.choices?.[0]?.message?.content ?? "";
   let parsed: { posts?: { title?: string; url?: string; publishedAt?: string; text?: string }[] };
@@ -129,7 +129,7 @@ async function youtube(fetchImpl: FetchLike, focus: string, since: Date): Promis
   search.searchParams.set("maxResults", "8");
   search.searchParams.set("key", process.env.YOUTUBE_API_KEY);
   const response = await fetchImpl(search.toString());
-  if (!response.ok) throw new Error(`YouTube returned ${response.status}.`);
+  if (!response.ok) await throwProviderError(response, "YouTube");
   const body = (await response.json()) as { items?: { id?: { videoId?: string }; snippet?: { title?: string; channelTitle?: string; publishedAt?: string } }[] };
   return (body.items ?? []).flatMap((item) => {
     const id = item.id?.videoId;
@@ -152,7 +152,7 @@ async function reddit(fetchImpl: FetchLike, since: Date): Promise<TrendHit[]> {
     const response = await fetchImpl(`https://www.reddit.com/r/${sub}/hot.json?limit=25`, {
       headers: { "user-agent": "futbolking-studio/1.0" },
     });
-    if (!response.ok) throw new Error(`Reddit r/${sub} returned ${response.status}.`);
+    if (!response.ok) await throwProviderError(response, `Reddit r/${sub}`);
     const body = (await response.json()) as { data?: { children?: { data?: { title?: string; permalink?: string; created_utc?: number; selftext?: string } }[] } };
     for (const child of body.data?.children ?? []) {
       const data = child.data;
@@ -172,7 +172,7 @@ async function reddit(fetchImpl: FetchLike, since: Date): Promise<TrendHit[]> {
 
 async function googleTrends(fetchImpl: FetchLike, now: Date): Promise<TrendHit[]> {
   const response = await fetchImpl("https://trends.google.com/trends/api/dailytrends?hl=en-GB&tz=0&geo=GB&ns=15");
-  if (!response.ok) throw new Error(`Google Trends returned ${response.status}.`);
+  if (!response.ok) await throwProviderError(response, "Google Trends");
   const raw = await response.text();
   const json = raw.replace(/^\)\]\}',?\n?/, "");
   const parsed = JSON.parse(json) as { default?: { trendingSearchesDays?: { date?: string; trendingSearches?: { title?: { query?: string } }[] }[] } };

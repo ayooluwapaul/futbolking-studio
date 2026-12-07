@@ -72,6 +72,7 @@ describe("model JSON", () => {
       expect(fixed.value.ideas[0]?.title).toBe("Repaired Liverpool story");
       expect(calls).toHaveLength(2);
       expect(calls[0]?.body).toContain("record_ideas");
+      expect(JSON.parse(calls[0]!.body).tool_choice).toEqual({ type: "auto" });
       expect(calls[0]?.body).toContain(String(TREND_MAX_OUTPUT_TOKENS));
       const raw = readFileSync(path.join(dataDir, "jobs", "FK-TEST", "debug", "trends-attempt-1.txt"), "utf8");
       expect(raw).toContain("this is not json");
