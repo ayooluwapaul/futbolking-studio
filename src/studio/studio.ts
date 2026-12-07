@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { copyFileSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
 import {
@@ -29,7 +29,7 @@ import {
 } from "./desks";
 import { loadSkill } from "./skills";
 import { voiceModel } from "./models";
-import { assembleVideo, ensureDir, estimateChars, measuredWpm, narrationSeconds, pictureBudget, requireDuration, speakWithEspeak, stitchProgramme, wavDuration, writeOriginalBed, writePlaceholderClip, writeToneWav } from "./media";
+import { assembleVideo, ensureDir, estimateChars, joinAudio, measuredWpm, mixCrowdUnder, narrationSeconds, pictureBudget, requireDuration, speakWithEspeak, stitchProgramme, wavDuration, writeOriginalBed, writePlaceholderClip, writeSilence, writeToneWav } from "./media";
 import { clipWindow, creditsFor, labelRisk, normaliseClipQueries, queriesFromStoryboard, trimClip } from "./clips";
 import { gatherLiveClips } from "./clip-fetch";
 import { gatherTrends } from "./trend-fetch";
@@ -37,7 +37,10 @@ import { collectEditorial, editorialPrompt, MAX_TREND_PASSES, MIN_TREND_IDEAS, s
 import { askForJson, extractJson } from "./model-json";
 import { briefFromIdea, normaliseIdeas, sampleTrends, trendWindowHours } from "./trends";
 import { ancestors, dependents } from "./pipeline";
-import { renderCard, renderPoster } from "./poster";
+import { renderCard, renderCreditStrip, renderPoster } from "./poster";
+import { fetchCommonsStills, mockStills, stillCredits } from "./commons";
+import { moodFromSoundtrack, musicDirectory, planMusic, readMusicLibrary } from "./music";
+import { CALL_VOICE, callProviderText, callVoiceId, chapterPlan, NARRATION_VOICE, narrationVoiceId, speechCacheKey, toProviderSpeech, type VoiceSettings } from "./pacing";
 import {
   assertLiveCredentials,
   generateIllustrativeClip,
@@ -567,6 +570,9 @@ function applyAction(state: JobState, input: ActionInput) {
       if (clips.clips.some((clip) => clip.decision === "undecided")) {
         throw new StudioError(400, "Decide every clip. Approving the stage does not approve a clip you have not marked.");
       }
+      if ((clips.photos ?? []).some((photo) => photo.decision === "undecided")) {
+        throw new StudioError(400, "Decide every photo. Approving the stage does not approve a photo you have not marked.");
+      }
     }
     if (stageKey === "package") {
       if (!input.packageAck) {
@@ -612,7 +618,7 @@ function applyAction(state: JobState, input: ActionInput) {
     if (!clip) throw new StudioError(404, "That clip is not in this version.");
     const wasApproved = stage.approvedVersion != null;
     clip.decision = input.clipDecision;
-    content.credits = creditsFor(content.clips);
+    content.credits = clipCreditText(content);
     if (wasApproved) {
       stage.approvedVersion = null;
       stage.status = "awaiting_approval";
@@ -623,6 +629,34 @@ function applyAction(state: JobState, input: ActionInput) {
     }
     pushHistory(state, actor, "decide_clip", "clips", version.version, `${clip.id} ${input.clipDecision}`, null, null);
     pushEvent(state, "clips", "info", `${clip.title} marked ${input.clipDecision}.`);
+    refresh(state);
+    return;
+  }
+  if (input.action === "decide_photo") {
+    if (stage.held) throw new StudioError(409, "This stage is paused. Resume it before you decide.");
+    if (stage.status !== "awaiting_approval" && stage.status !== "approved") {
+      throw new StudioError(409, "Photos are not waiting for a decision.");
+    }
+    if (!input.photoId || (input.photoDecision !== "approve" && input.photoDecision !== "reject")) {
+      throw new StudioError(400, "Say which photo, and whether you approve or reject it.");
+    }
+    const version = latestVersion(state, "clips");
+    const content = version.content as ClipsContent;
+    const photo = (content.photos ?? []).find((item) => item.id === input.photoId);
+    if (!photo) throw new StudioError(404, "That photo is not in this version.");
+    const wasApproved = stage.approvedVersion != null;
+    photo.decision = input.photoDecision;
+    content.credits = clipCreditText(content);
+    if (wasApproved) {
+      stage.approvedVersion = null;
+      stage.status = "awaiting_approval";
+      stage.approvedAt = null;
+      stage.waitingSince = nowIso();
+      stage.detail = "A photo decision changed. Approve the set again. Later stages are cleared.";
+      invalidateDownstream(state, "clips");
+    }
+    pushHistory(state, actor, "decide_photo", "clips", version.version, `${photo.id} ${input.photoDecision}`, null, null);
+    pushEvent(state, "clips", "info", `${photo.title} marked ${input.photoDecision}.`);
     refresh(state);
     return;
   }
@@ -939,6 +973,7 @@ async function produceAudio(
 ): Promise<ProducedPiece[]> {
   loadSkill("voice");
   const script = approved<ScriptContent>(state, "script");
+  const plan = chapterPlan(script);
   const spoken = stripForSpeech(script.spokenText);
   const voiced = pronounce(spoken);
   const dir = path.join(dataDir, "jobs", state.job.id, "audio");
@@ -949,14 +984,20 @@ async function produceAudio(
   const file = path.join(dataDir, "jobs", state.job.id, relative);
   let spokenWpm = TARGET_WPM;
   let fileSeconds = programmeSeconds(countWords(spoken), TARGET_WPM);
+  let chaptersReused = 0;
+  let chaptersRecorded = 0;
+  let chargedCharacters = estimateChars(spoken);
   let voiceLabel = "Local British voice, received pronunciation, pitch lowered. Inspired by Jon Champion and Jim Beglin. Not a clone of either.";
   const paceNote = /slower|too fast|rush/i.test(feedback ?? "") ? 148 : /faster|quicker|pick up/i.test(feedback ?? "") ? 176 : 162;
   if (state.job.media === "fast") {
     writeToneWav(file, 1.2);
     fileSeconds = wavDuration(file);
   } else if (liveVoice) {
-    await elevenLabsToFile(config, spoken, voiced, file);
-    voiceLabel = `ElevenLabs ${voiceModel()}, stock British voice, mp3 at 44.1 kHz, with a pronunciation dictionary for the names in this film. Inspired by Jon Champion and Jim Beglin. Not a clone of either.`;
+    const recorded = await recordLiveNarration({ config, plan, guide: voiced.guide, dir, file, version });
+    chaptersReused = recorded.reused;
+    chaptersRecorded = recorded.recorded;
+    chargedCharacters = recorded.characters;
+    voiceLabel = `ElevenLabs ${voiceModel()}, stock British voice, mp3 at 44.1 kHz. Call lines use a more excited stock delivery${process.env.ELEVENLABS_CALL_VOICE_ID ? " on ELEVENLABS_CALL_VOICE_ID" : ""}. Not a clone of a commentator.`;
     fileSeconds = await requireDuration(file, "Audio");
     spokenWpm = measuredWpm(countWords(spoken), fileSeconds);
   } else if (state.job.mode === "live") {
@@ -972,6 +1013,11 @@ async function produceAudio(
     }
     if (!(fileSeconds > 0)) fileSeconds = await requireDuration(file, "Audio");
   }
+  const calls = plan.takes.flatMap((take) =>
+    take.type === "call"
+      ? [{ text: take.text, voiceId: callVoiceId(), stability: CALL_VOICE.stability, style: CALL_VOICE.style }]
+      : [],
+  );
   const content: AudioContent = {
     wordCount: countWords(spoken),
     targetWpm: TARGET_WPM,
@@ -980,18 +1026,24 @@ async function produceAudio(
     fileSeconds,
     mediaMode: state.job.media,
     voiceLabel,
-    voiceNote: feedback?.trim()
-      ? `Revision note, applied to the pace where it asked for slower or faster: ${feedback.trim()}`
-      : "Pace is aimed at 165 to 180 words a minute, with room for the pauses. The narration is original. There is no television audio under it.",
+    voiceNote: [
+      feedback?.trim() ? `Revision note, applied to the pace where it asked for slower or faster: ${feedback.trim()}` : "Pace is aimed at 165 to 180 words a minute.",
+      plan.marks.length ? `Pacing marks: ${plan.marks.map((mark) => mark.label).join("; ")}.` : "No pacing marks in this script.",
+      "The narration is original. There is no television audio under it. Call lines, when there are any, are written for this film and are not a commentator's words.",
+    ].join(" "),
     broadcastAudio: false,
     sampleRate: liveVoice ? 44100 : 22050,
     inspiration: "Deep British documentary delivery in the tradition of Jon Champion and Jim Beglin. Their names are a reference for pace and warmth, not a voice to copy.",
     pronunciations: voiced.guide,
+    pacing: plan.marks,
+    calls,
+    chaptersReused,
+    chaptersRecorded,
   };
   const bytes = statSync(file).size;
-  const usage = state.job.mode === "live" && process.env.ELEVENLABS_API_KEY ? mockVoiceUsage(estimateChars(spoken)) : mockVoiceUsage(estimateChars(spoken));
-  if (state.job.mode === "live" && process.env.ELEVENLABS_API_KEY) {
-    usage.detail = "Estimated from the character count at the quality-model rate. ElevenLabs does not return a price on the response.";
+  const usage = mockVoiceUsage(chargedCharacters);
+  if (liveVoice) {
+    usage.detail = `${chaptersRecorded} new piece${chaptersRecorded === 1 ? "" : "s"} sent to ElevenLabs (${chargedCharacters} characters). ${chaptersReused} unchanged piece${chaptersReused === 1 ? "" : "s"} reused from this job's cache. ElevenLabs does not return a price on the response.`;
   }
   return [
     {
@@ -1126,10 +1178,13 @@ async function produceMetadata(state: JobState, config: ProviderConfig, dataDir:
     return { content: result.value, usages: result.usages };
   });
   const clips = approved<ClipsContent>(state, "clips");
-  const creditBlock = clips.credits.trim();
+  const video = approved<VideoContent>(state, "video");
+  const creditBlock = [clips.credits.trim(), video.musicCredit ?? "", ...(video.photoCredits ?? [])].filter(Boolean).join("\n");
   if (creditBlock && !call.value.content.description.includes("Sources and clips")) {
     call.value.content.description = `${call.value.content.description.trim()}\n\nSources and clips\n${creditBlock}`;
   }
+  if (video.musicCredit) call.value.content.licensing.music = video.musicCredit;
+  else if (video.musicNote) call.value.content.licensing.music = video.musicNote;
   const notes = assessMetadata(call.value.content, topic.mustName, topic.forbiddenSpellings);
   return {
     source,
@@ -1210,17 +1265,35 @@ async function produceClips(state: JobState, config: ProviderConfig, dataDir: st
     if (!clips.length) throw new Error("No clip was long enough to keep. Stock needs a key, and online clips need yt-dlp.");
     return { clips, usages: result.usages };
   });
+  const clipVersion = (state.stages.clips.currentVersion ?? 0) + 1;
+  const stills = state.job.mode === "mock"
+    ? { photos: mockStills(board.shots, root, clipVersion), skipped: [] as string[] }
+    : await fetchCommonsStills({ shots: board.shots, root, version: clipVersion, fetchImpl: config.fetchImpl });
   const content: ClipsContent = {
     clips: call.value.clips,
-    credits: creditsFor(call.value.clips),
+    photos: stills.photos,
+    credits: "",
     trim: { minSeconds: window.min, maxSeconds: window.max },
-    note: "Source audio is muted. Clips play under the narration. Nothing is mirrored, cropped to hide a mark, sped up, or pitch-shifted. High-risk match footage stays out of the edit unless you approve that clip.",
+    note: "",
   };
+  content.credits = clipCreditText(content);
+  const photoNote = state.job.mode === "mock"
+    ? stills.photos.length
+      ? ` ${stills.photos.length} stills are mock stand-ins so you can reject a picture. Nothing was downloaded from Wikimedia Commons.`
+      : " No still was offered in mock mode."
+    : stills.photos.length
+      ? ` ${stills.photos.length} Wikimedia Commons photos are waiting. Reject any you do not want on screen.`
+      : " No freely licensed Commons photo was kept.";
+  const skippedNote = stills.skipped.length ? ` ${stills.skipped.join(" ")}` : "";
+  content.note = `Source audio is muted. Clips play under the narration. Nothing is mirrored, cropped to hide a mark, sped up, or pitch-shifted. High-risk match footage stays out of the edit unless you approve that clip.${photoNote}${skippedNote}`;
   return {
     source,
     feedback,
     content,
-    assets: content.clips.map((clip) => ({ path: clip.file, kind: "video" as const, bytes: statSync(path.join(root, clip.file)).size, label: clip.title })),
+    assets: [
+      ...content.clips.map((clip) => ({ path: clip.file, kind: "video" as const, bytes: statSync(path.join(root, clip.file)).size, label: clip.title })),
+      ...stills.photos.map((photo) => ({ path: photo.file, kind: "image" as const, bytes: statSync(path.join(root, photo.file)).size, label: photo.credit })),
+    ],
     notes: [],
     costs: call.value.usages,
     events: [`${content.clips.length} clips are waiting. Decide each one. Approving the stage is not a yes for an unmarked clip.`],
@@ -1239,14 +1312,15 @@ async function produceVideo(state: JobState, config: ProviderConfig, dataDir: st
   const frameDir = path.join(root, "frames", `v${version}`);
   ensureDir(frameDir);
   const cards = [script.coldOpen.slice(0, 80), ...script.chapters.map((chapter) => chapter.title)];
-  const frames = cards.map((title, index) => {
+  const cardFrames = cards.map((title, index) => {
     const png = path.join(frameDir, `card-${index + 1}.png`);
     writeFileSync(png, renderCard(title, script.title));
     return png;
   });
+  const photos = (approved<ClipsContent>(state, "clips").photos ?? []).filter((photo) => photo.decision === "approve" && existsSync(path.join(root, photo.file)));
   const programme = await narrationSeconds(audio.programmeSeconds, path.join(root, audioAsset.path));
   const pictureSeconds = pictureBudget(state.job.media, programme);
-  const each = Math.max(state.job.media === "fast" ? 0.4 : 3, pictureSeconds / frames.length);
+  const each = Math.max(state.job.media === "fast" ? 0.4 : 3, pictureSeconds / Math.max(1, cardFrames.length + photos.length));
   const relativeVideo = `video/programme-v${version}.mp4`;
   const relativeVtt = `video/captions-v${version}.vtt`;
   const relativeEdl = `video/edl-v${version}.json`;
@@ -1257,10 +1331,22 @@ async function produceVideo(state: JobState, config: ProviderConfig, dataDir: st
     path.join(root, relativeEdl),
     JSON.stringify({ shots: board.shots, note: board.footageNote, soundtrack: board.soundtrack, feedback: feedback ?? null }, null, 2),
   );
+  const music = planMusic({
+    mode: state.job.mode,
+    media: state.job.media,
+    tracks: readMusicLibrary(musicDirectory()),
+    mood: moodFromSoundtrack(board.soundtrack, board.soundtrackMood),
+    seed: state.job.id,
+  });
   let bed: string | undefined;
-  if (state.job.media === "full") {
+  let bedKind: "tone" | "music" | undefined;
+  if (music.bed === "tone") {
     bed = path.join(root, `video/bed-v${version}.wav`);
     await writeOriginalBed(bed, pictureSeconds);
+    bedKind = "tone";
+  } else if (music.bed === "music" && music.track) {
+    bed = music.track.file;
+    bedKind = "music";
   }
   const clips: { file: string; seconds: number; model: string }[] = [];
   const clipCosts: Usage[] = [];
@@ -1281,30 +1367,37 @@ async function produceVideo(state: JobState, config: ProviderConfig, dataDir: st
   } else if (state.job.mode === "live" && state.job.media === "full") {
     grokNote = "XAI_API_KEY is not set, so the editor cut title cards instead of Grok Imagine clips. The narration is unchanged.";
   }
-  const frameItems = frames.map((png) => ({ png, seconds: state.job.media === "fast" ? 0.4 : each }));
-  if (clips.length) {
-    await stitchProgramme({
-      frames: frameItems,
-      clips,
-      audio: path.join(root, audioAsset.path),
-      output: path.join(root, relativeVideo),
-      maxSeconds: pictureSeconds,
-      bed,
-    });
+  const frameItems = [
+    ...cardFrames.map((png) => ({ png, seconds: state.job.media === "fast" ? 0.4 : each })),
+    ...photos.map((photo) => {
+      const creditPng = path.join(frameDir, `credit-${photo.id}.png`);
+      writeFileSync(creditPng, renderCreditStrip(photo.credit));
+      return {
+        png: path.join(root, photo.file),
+        seconds: state.job.media === "fast" ? 0.4 : each,
+        kenBurns: state.job.media === "full",
+        creditPng,
+      };
+    }),
+  ];
+  const picture = {
+    frames: frameItems,
+    audio: path.join(root, audioAsset.path),
+    output: path.join(root, relativeVideo),
+    maxSeconds: pictureSeconds,
+    bed,
+    bedKind,
+  };
+  if (clips.length || photos.length) {
+    await stitchProgramme({ ...picture, clips });
   } else {
-    await assembleVideo({
-      frames: frameItems,
-      audio: path.join(root, audioAsset.path),
-      output: path.join(root, relativeVideo),
-      maxSeconds: pictureSeconds,
-      bed,
-    });
+    await assembleVideo(picture);
   }
   const content: VideoContent = {
     previewNote:
       state.job.media === "fast"
-        ? "Short test picture at 1080p. The fast cut is a couple of seconds. The full narration is the audio file. Grok Imagine is not called on a fast test."
-        : `A 1080p illustrated programme covering the full narration (${Math.round(pictureSeconds)} seconds), with an original tone under the voice. Match footage is not in this file. ${grokNote}`,
+        ? `Short test picture at 1080p. The fast cut is a couple of seconds. The full narration is the audio file. ${music.note} Grok Imagine is not called on a fast test.`
+        : `A 1080p illustrated programme covering the full narration (${Math.round(pictureSeconds)} seconds). ${music.note} Match footage is not in this file. ${grokNote}`,
     illustrativeClips: clips.map((clip) => ({ file: path.relative(root, clip.file), seconds: clip.seconds, model: clip.model })),
     sourcedClips: sourced.map((clip) => ({ id: clip.id, file: clip.file, risk: clip.risk, sourceUrl: clip.sourceUrl })),
     illustratedFilm: true,
@@ -1314,6 +1407,9 @@ async function produceVideo(state: JobState, config: ProviderConfig, dataDir: st
     captionFile: relativeVtt,
     edlFile: relativeEdl,
     footageCleared: false,
+    musicNote: music.note,
+    ...(music.credit ? { musicCredit: music.credit } : {}),
+    photoCredits: photos.map((photo) => (photo.pageUrl ? `${photo.credit} — ${photo.pageUrl}` : photo.credit)),
   };
   const videoBytes = statSync(path.join(root, relativeVideo)).size;
   return {
@@ -1382,7 +1478,11 @@ async function producePackage(state: JobState, dataDir: string): Promise<Produce
   writeFileSync(path.join(staging, "licensing.md"), licensingMarkdown(meta));
   writeFileSync(path.join(staging, "publishing.md"), publishingMarkdown(meta));
   writeFileSync(path.join(staging, "qa.json"), JSON.stringify(qa, null, 2));
-  writeFileSync(path.join(staging, "credits.md"), approved<ClipsContent>(state, "clips").credits);
+  const clipCredits = approved<ClipsContent>(state, "clips");
+  const videoCut = approved<VideoContent>(state, "video");
+  const creditsText = [clipCredits.credits.trim(), videoCut.musicCredit ?? "", ...(videoCut.photoCredits ?? [])].filter(Boolean).join("\n\n");
+  writeFileSync(path.join(staging, "credits.md"), creditsText);
+  writeFileSync(path.join(root, "CREDITS.md"), creditsText);
   writeFileSync(path.join(staging, "approval-history.json"), JSON.stringify(state.history, null, 2));
   writeFileSync(path.join(staging, "costs.json"), JSON.stringify(state.costs, null, 2));
   writeFileSync(path.join(staging, "README.txt"), packageReadme(state));
@@ -1441,20 +1541,73 @@ function listFiles(dir: string, prefix = ""): string[] {
   return out;
 }
 
-async function elevenLabsToFile(
-  config: ProviderConfig,
-  original: string,
-  voiced: { spoken: string; guide: { written: string; spoken: string }[] },
-  file: string,
-) {
-  const voice = process.env.ELEVENLABS_VOICE_ID || "onwK4e9ZLuTAKqWW03F9";
+async function recordLiveNarration(options: {
+  config: ProviderConfig;
+  plan: ReturnType<typeof chapterPlan>;
+  guide: { written: string; spoken: string }[];
+  dir: string;
+  file: string;
+  version: number;
+}): Promise<{ reused: number; recorded: number; characters: number }> {
+  const cacheDir = path.join(options.dir, "cache");
+  ensureDir(cacheDir);
+  const locator = await pronunciationLocator(options.config, options.guide);
   const model = voiceModel();
-  const locator = await pronunciationLocator(config, voiced.guide);
-  const text = locator ? original : voiced.spoken;
-  const chunks = chunkText(text, 8000);
+  const parts: string[] = [];
+  let reused = 0;
+  let recorded = 0;
+  let characters = 0;
+  let index = 0;
+  for (const take of options.plan.takes) {
+    index += 1;
+    if (take.type === "silence") {
+      const gap = path.join(options.dir, `silence-v${options.version}-${index}.wav`);
+      await writeSilence(gap, take.seconds);
+      parts.push(gap);
+      continue;
+    }
+    const voiceId = take.type === "call" ? callVoiceId() : narrationVoiceId();
+    const settings = take.type === "call" ? CALL_VOICE : NARRATION_VOICE;
+    const sourceText = take.type === "call" || locator ? take.text : pronounce(take.text).spoken;
+    const providerText = take.type === "call" ? callProviderText(sourceText, model) : toProviderSpeech(sourceText, model);
+    if (!providerText) continue;
+    const key = speechCacheKey({ model, voiceId, settings, text: providerText });
+    const cached = path.join(cacheDir, `${key}.mp3`);
+    if (existsSync(cached)) {
+      parts.push(cached);
+      reused += 1;
+      continue;
+    }
+    await elevenLabsSpeech(options.config, { text: providerText, file: cached, voiceId, model, settings, locator });
+    let piece = cached;
+    if (take.type === "call") {
+      const crowded = path.join(options.dir, `call-v${options.version}-${index}.mp3`);
+      if (await mixCrowdUnder(cached, crowded)) piece = crowded;
+    }
+    parts.push(piece);
+    recorded += 1;
+    characters += providerText.length;
+  }
+  if (!parts.length) throw new Error("The narration had no words to record.");
+  await joinAudio(parts, options.file);
+  return { reused, recorded, characters };
+}
+
+async function elevenLabsSpeech(
+  config: ProviderConfig,
+  options: {
+    text: string;
+    file: string;
+    voiceId: string;
+    model: string;
+    settings: VoiceSettings;
+    locator: { pronunciation_dictionary_id: string; version_id: string } | null;
+  },
+) {
+  const chunks = chunkText(options.text, 8000);
   const buffers: Buffer[] = [];
   for (const chunk of chunks) {
-      const response = await config.fetchImpl(`https://api.elevenlabs.io/v1/text-to-speech/${voice}?output_format=mp3_44100_128`, {
+    const response = await config.fetchImpl(`https://api.elevenlabs.io/v1/text-to-speech/${options.voiceId}?output_format=mp3_44100_128`, {
       method: "POST",
       headers: {
         "xi-api-key": process.env.ELEVENLABS_API_KEY ?? "",
@@ -1463,15 +1616,15 @@ async function elevenLabsToFile(
       },
       body: JSON.stringify({
         text: chunk,
-        model_id: model,
-        voice_settings: { stability: 0.62, similarity_boost: 0.75, style: 0.12, use_speaker_boost: true },
-        ...(locator ? { pronunciation_dictionary_locators: [locator] } : {}),
+        model_id: options.model,
+        voice_settings: options.settings,
+        ...(options.locator ? { pronunciation_dictionary_locators: [options.locator] } : {}),
       }),
     });
     if (!response.ok) await throwProviderError(response, "ElevenLabs");
     buffers.push(Buffer.from(await response.arrayBuffer()));
   }
-  writeFileSync(file, Buffer.concat(buffers));
+  writeFileSync(options.file, Buffer.concat(buffers));
 }
 
 async function pronunciationLocator(config: ProviderConfig, guide: { written: string; spoken: string }[]) {
@@ -1712,11 +1865,15 @@ function normaliseResearch(text: string, state: JobState): ResearchContent {
   };
 }
 
+function clipCreditText(content: ClipsContent): string {
+  return [creditsFor(content.clips), stillCredits(content.photos ?? [])].filter((part) => part.trim()).join("\n\n");
+}
+
 function normaliseScript(text: string, topic: TopicCandidate): ScriptContent {
   const parsed = extractJson(text) as Partial<ScriptContent>;
   if (!parsed.coldOpen || !parsed.spokenText) throw new Error("Script JSON was missing the narration.");
-  const spokenText = String(parsed.spokenText);
-  const chapters = Array.isArray(parsed.chapters) ? parsed.chapters : [];
+  const chapters = cleanChapters(parsed.chapters);
+  const spokenText = spokenFromChapters(String(parsed.coldOpen), chapters, String(parsed.spokenText));
   return {
     title: topic.title,
     coldOpen: String(parsed.coldOpen),
@@ -1732,6 +1889,44 @@ function normaliseScript(text: string, topic: TopicCandidate): ScriptContent {
     visualNotes: parsed.visualNotes ?? ["Mark every picture the editor is not allowed to use without a licence."],
     handover: parsed.handover ?? "Editor and voice take this script only after it is approved.",
   };
+}
+
+function cleanChapters(raw: ScriptContent["chapters"] | undefined): ScriptContent["chapters"] {
+  if (!Array.isArray(raw)) return [];
+  return raw.map((chapter, index) => {
+    const beats = Array.isArray(chapter.beats)
+      ? chapter.beats.flatMap((beat) => {
+          const text = String(beat?.text ?? "").trim();
+          if (!text) return [];
+          const kind = beat.kind === "call" ? "call" as const : "narration" as const;
+          const pause = beat.pauseAfter === "short" || beat.pauseAfter === "medium" || beat.pauseAfter === "long" ? beat.pauseAfter : undefined;
+          return [{ kind, text, ...(pause ? { pauseAfter: pause } : {}) }];
+        })
+      : undefined;
+    return {
+      id: String(chapter.id ?? `chapter-${index + 1}`),
+      title: String(chapter.title ?? `Chapter ${index + 1}`),
+      narration: String(chapter.narration ?? ""),
+      ...(beats?.length ? { beats } : {}),
+      sources: chapter.sources ?? [],
+    };
+  });
+}
+
+function spokenFromChapters(coldOpen: string, chapters: ScriptContent["chapters"], spokenText: string): string {
+  const hasBeats = chapters.some((chapter) => chapter.beats?.length);
+  if (!hasBeats) return spokenText;
+  return [coldOpen, ...chapters.map((chapter) => {
+    if (!chapter.beats?.length) return chapter.narration;
+    return chapter.beats
+      .map((beat) => {
+        const pause = beat.pauseAfter ? ` [pause:${beat.pauseAfter}]` : "";
+        return beat.kind === "call" ? `[call]${beat.text}[/call]${pause}` : `${beat.text}${pause}`;
+      })
+      .join(" ");
+  })]
+    .filter((part) => part.trim())
+    .join("\n\n");
 }
 
 function scriptMarkdown(script: ScriptContent): string {

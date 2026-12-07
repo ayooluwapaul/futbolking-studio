@@ -207,3 +207,11 @@ export function renderCard(title: string, line: string): Buffer {
   canvas.text(80, 530, words.slice(4, 8).join(" "), 7, [212, 204, 190]);
   return canvas.png();
 }
+
+export function renderCreditStrip(credit: string): Buffer {
+  const canvas = new Canvas(1920, 72, [16, 14, 12]);
+  canvas.rect(0, 0, 1920, 4, GOLD);
+  const line = credit.replace(/\//g, " - ").replace(/:/g, " ").toUpperCase().slice(0, 78);
+  canvas.text(24, 18, line, 4, PAPER);
+  return canvas.png();
+}

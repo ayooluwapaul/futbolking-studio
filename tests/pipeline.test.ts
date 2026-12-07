@@ -62,6 +62,10 @@ async function approveThrough(app: Studio, id: string, until: StageKey) {
       for (const clip of clips) {
         await app.act(id, { action: "decide_clip", stage: "clips", clipId: clip.id, clipDecision: "approve", actor: "Owner" });
       }
+      const photos = (version?.content as { photos?: { id: string }[] }).photos ?? [];
+      for (const photo of photos) {
+        await app.act(id, { action: "decide_photo", stage: "clips", photoId: photo.id, photoDecision: "approve", actor: "Owner" });
+      }
     }
     await app.act(id, { action: "approve", stage: step.stage, actor: "Owner", ...step.extra });
     if (step.stage === until) return;

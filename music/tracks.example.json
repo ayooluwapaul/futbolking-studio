@@ -1,0 +1,12 @@
+{
+  "tracks": [
+    {
+      "file": "night.mp3",
+      "title": "Night",
+      "artist": "Artist",
+      "source": "YouTube Audio Library",
+      "licence": "YouTube Audio Library",
+      "mood": "reflective"
+    }
+  ]
+}
