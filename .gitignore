@@ -50,3 +50,4 @@ next-env.d.ts
 /music/*
 !/music/README.md
 !/music/tracks.example.json
+/music/auto/

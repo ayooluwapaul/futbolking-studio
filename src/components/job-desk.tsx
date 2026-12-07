@@ -335,6 +335,8 @@ export function JobDesk({ id }: { id: string }) {
                 canDecide={selected === "clips" && (stage.status === "awaiting_approval" || stage.status === "approved")}
                 onDecideClip={(clipId, clipDecision) => act({ action: "decide_clip", clipId, clipDecision })}
                 onDecidePhoto={(photoId, photoDecision) => act({ action: "decide_photo", photoId, photoDecision })}
+                canChangeMusic={selected === "video" && stage.status === "awaiting_approval"}
+                onDifferentTrack={() => act({ action: "regenerate", feedback: "skip-music" })}
               />
             ) : (
               <p className="text-muted">Nothing here yet. Earlier gates still have to be approved.</p>
@@ -547,6 +549,8 @@ function Preview({
   canDecide,
   onDecideClip,
   onDecidePhoto,
+  canChangeMusic,
+  onDifferentTrack,
 }: {
   id: string;
   selected: StageKey;
@@ -557,6 +561,8 @@ function Preview({
   canDecide: boolean;
   onDecideClip: (clipId: string, clipDecision: "approve" | "reject") => void;
   onDecidePhoto: (photoId: string, photoDecision: "approve" | "reject") => void;
+  canChangeMusic: boolean;
+  onDifferentTrack: () => void;
 }) {
   const asset = (kind: string) => version.assets.find((item) => item.kind === kind);
   if (selected === "research") {
@@ -860,7 +866,39 @@ function Preview({
     return (
       <div className="space-y-3 text-sm">
         <p>{content.previewNote}</p>
-        {content.musicCredit && <p>{content.musicCredit}</p>}
+        {(content.musicTitle || content.musicCredit) && (
+          <div className="rounded-2xl border border-line px-3 py-2">
+            {content.musicTitle && <p>Track: {content.musicTitle}{content.musicArtist ? ` — ${content.musicArtist}` : ""}</p>}
+            {content.musicSource && <p>Source: {content.musicSource}</p>}
+            {content.musicLicence && (
+              <p>
+                Licence: {content.musicLicence}
+                {content.musicLicenceUrl ? (
+                  <>
+                    {" "}
+                    ·{" "}
+                    <a className="text-accent" href={content.musicLicenceUrl} target="_blank" rel="noreferrer">
+                      deed
+                    </a>
+                  </>
+                ) : null}
+              </p>
+            )}
+            {content.musicSourceUrl && (
+              <p>
+                <a className="text-accent" href={content.musicSourceUrl} target="_blank" rel="noreferrer">
+                  {content.musicSourceUrl}
+                </a>
+              </p>
+            )}
+            {content.musicCredit && <p className="text-muted">{content.musicCredit}</p>}
+            {canChangeMusic && content.musicId && (
+              <Button className="mt-2" size="sm" variant="outline" onClick={onDifferentTrack}>
+                Use a different track
+              </Button>
+            )}
+          </div>
+        )}
         {(content.photoCredits ?? []).length > 0 && (
           <ul className="text-muted">
             {content.photoCredits!.map((line) => (

@@ -370,6 +370,14 @@ export type VideoContent = {
   sourcedClips?: { id: string; file: string; risk: ClipRisk; sourceUrl: string }[];
   musicNote?: string;
   musicCredit?: string;
+  musicTitle?: string;
+  musicArtist?: string;
+  musicSource?: string;
+  musicLicence?: string;
+  musicSourceUrl?: string;
+  musicLicenceUrl?: string;
+  musicId?: string;
+  musicSkipped?: string[];
   photoCredits?: string[];
 };
 

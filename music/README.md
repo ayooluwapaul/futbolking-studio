@@ -30,4 +30,8 @@ Optional `tracks.json` names each file:
 
 `mood` is one of `tense`, `warm`, `reflective`, `driving`, `quiet`. The storyboard's soundtrack mood picks the track. If nothing matches, the studio rotates.
 
-If this folder is empty, a live film has no music. It does not invent a hum. Add the files and retry Video. That does not call ElevenLabs.
+If this folder has a usable track, the studio uses it and does not look elsewhere.
+
+If it is empty, a live full cut asks Openverse for an instrumental of at least two minutes, limited to CC0, public domain, CC BY, and CC BY-SA. The file is cached under `data/music-cache/` and reused. The description gets Openverse's attribution line. The Video gate names the track, the source, and the licence, and can ask for a different one. That does not call ElevenLabs.
+
+If Openverse has nothing either, the live cut stays silent. It does not invent a hum. Mock mode still uses the original tone when this folder is empty.

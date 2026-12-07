@@ -4,7 +4,8 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { chooseCommonsHit, creditLine, licenceAllowed } from "../src/studio/commons";
 import { kenBurnsFilter } from "../src/studio/media";
-import { duckingFilter, pickTrack, planMusic, readMusicLibrary, type MusicTrack } from "../src/studio/music";
+import { duckingFilter, pickTrack, planMusic, readMusicLibrary, selectMusic, type MusicTrack } from "../src/studio/music";
+import { chooseOpenverseTrack, openverseLicenceAllowed, openverseSearchUrl, resolveOpenverseTrack } from "../src/studio/openverse";
 import { CALL_VOICE, NARRATION_VOICE, callProviderText, callVoiceId, chapterPlan, speechCacheKey, toProviderSpeech } from "../src/studio/pacing";
 import { countWords, stripPacingMarkers, toVtt } from "../src/studio/text";
 
@@ -107,6 +108,72 @@ describe("music bed", () => {
     );
     expect(rotated).toBeTruthy();
   });
+
+  it("uses the music folder before Openverse and rejects NC and ND", () => {
+    const local: MusicTrack = {
+      file: "/music/night.mp3",
+      title: "Night",
+      artist: "Ada",
+      source: "YouTube Audio Library",
+      licence: "YouTube Audio Library",
+      mood: "reflective",
+    };
+    const remote: MusicTrack = {
+      file: "/cache/bed.mp3",
+      id: "openverse-1",
+      title: "Bed",
+      artist: "Bo",
+      source: "Openverse",
+      licence: "CC BY 4.0",
+      mood: "documentary instrumental",
+      attribution: '"Bed" by Bo is licensed under CC BY 4.0. To view a copy of this license, visit https://creativecommons.org/licenses/by/4.0/.',
+      sourceUrl: "https://example.com/bed",
+    };
+    const folderFirst = selectMusic({ local: [local], fetched: remote, mode: "live", media: "full", mood: "reflective", seed: "job" });
+    expect(folderFirst.track?.title).toBe("Night");
+    expect(folderFirst.track?.source).not.toBe("Openverse");
+    const fallback = selectMusic({ local: [], fetched: remote, mode: "live", media: "full", mood: "reflective", seed: "job" });
+    expect(fallback.bed).toBe("music");
+    expect(fallback.track?.source).toBe("Openverse");
+    expect(fallback.credit).toBe(remote.attribution);
+    expect(selectMusic({ local: [], fetched: null, mode: "live", media: "full", mood: "reflective", seed: "job" }).bed).toBe("none");
+    expect(openverseLicenceAllowed("by")).toBe(true);
+    expect(openverseLicenceAllowed("by-sa")).toBe(true);
+    expect(openverseLicenceAllowed("cc0")).toBe(true);
+    expect(openverseLicenceAllowed("pdm")).toBe(true);
+    expect(openverseLicenceAllowed("by-nc")).toBe(false);
+    expect(openverseLicenceAllowed("by-nc-sa")).toBe(false);
+    expect(openverseLicenceAllowed("by-nd")).toBe(false);
+    expect(openverseLicenceAllowed("by-nc-nd")).toBe(false);
+    expect(openverseSearchUrl("tension")).toContain("license_type=commercial%2Cmodification");
+    const chosen = chooseOpenverseTrack([
+      hit({ id: "short", title: "Short bed", duration: 30_000, license: "by" }),
+      hit({ id: "vocal", title: "Vocal theme", duration: 200_000, license: "by", tags: [{ name: "vocals" }] }),
+      hit({ id: "nc", title: "No commercial", duration: 240_000, license: "by-nc" }),
+      hit({ id: "keep", title: "Long bed", duration: 180_000, license: "by-sa" }),
+    ]);
+    expect(chosen?.id).toBe("keep");
+    expect(chooseOpenverseTrack([hit({ id: "keep", title: "Long bed", duration: 180_000, license: "by" })], ["keep"])).toBeNull();
+  });
+
+  it("reuses a cached Openverse file instead of downloading it again", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "fk-ov-"));
+    dirs.push(dir);
+    let downloads = 0;
+    const fetchImpl = (async (url: string | URL) => {
+      const address = String(url);
+      if (address.includes("/v1/audio/")) {
+        return json({ results: [hit({ id: "cached-bed", title: "Cached bed", duration: 150_000, license: "cc0" })] });
+      }
+      downloads += 1;
+      return { ok: true, status: 200, arrayBuffer: async () => Uint8Array.from([0, 1, 2, 3]).buffer } as Response;
+    }) as typeof fetch;
+    const first = await resolveOpenverseTrack({ cacheDir: dir, mood: "ambient", fetchImpl, sleep: async () => {} });
+    const second = await resolveOpenverseTrack({ cacheDir: dir, mood: "ambient", fetchImpl, sleep: async () => {} });
+    expect(first?.attribution).toContain("Cached bed");
+    expect(second?.file).toBe(first?.file);
+    expect(downloads).toBe(1);
+  });
 });
 
 describe("Commons stills", () => {
@@ -135,6 +202,28 @@ describe("Commons stills", () => {
     expect(kenBurnsFilter(8)).toContain("zoompan");
   });
 });
+
+function hit(input: { id: string; title: string; duration: number; license: string; tags?: { name: string }[] }) {
+  return {
+    id: input.id,
+    title: input.title,
+    url: `https://cdn.example/${input.id}.mp3`,
+    foreign_landing_url: `https://example.com/${input.id}`,
+    creator: "Bo",
+    license: input.license,
+    license_version: "4.0",
+    license_url: "https://creativecommons.org/licenses/by/4.0/",
+    attribution: `"${input.title}" by Bo is licensed under ${input.license}.`,
+    duration: input.duration,
+    tags: input.tags ?? [{ name: "instrumental" }],
+    genres: ["ambient"],
+    filetype: "mp3",
+  };
+}
+
+function json(body: unknown): Response {
+  return { ok: true, status: 200, json: async () => body } as Response;
+}
 
 function page(title: string, licence: string, artist: string, url: string) {
   return {

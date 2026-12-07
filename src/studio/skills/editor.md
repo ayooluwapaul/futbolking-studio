@@ -25,6 +25,6 @@ Two clips, six seconds, 1080p, is the quality-first default. They are stitched w
 
 ffmpeg on this machine does the join. No broadcast theme.
 
-Music comes from the `music/` folder the owner fills. The storyboard mood picks the track. It is ducked under the voice, about −22 dB while someone is speaking, and it rises in the gaps. It fades in and out and loops to the length of the narration. A live cut with an empty folder has no music. Say that on the gate. Do not hide the silence under a hum. The sine tone is only the mock fallback when the folder is empty.
+Music comes from the `music/` folder the owner fills. The storyboard mood picks the track. If that folder has no usable file, a live full cut may take one instrumental from Openverse, only CC0, public domain, CC BY, or CC BY-SA, and the gate shows the title, source, and licence. It is ducked under the voice, about −22 dB while someone is speaking, and it rises in the gaps. It fades in and out and loops to the length of the narration. If neither the folder nor Openverse has a track, the live cut has no music. Say that on the gate. Do not hide the silence under a hum. The sine tone is only the mock fallback when the folder is empty.
 
 Approved Wikimedia Commons stills, freely licensed only, may play as a slow pan with the credit on screen: "Photo: Author / Wikimedia Commons / CC BY-SA 4.0". No crest, no league logo, and nothing from Goal, the Premier League site, Getty, or PA.

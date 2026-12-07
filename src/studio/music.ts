@@ -8,6 +8,11 @@ export type MusicTrack = {
   source: string;
   licence: string;
   mood: string;
+  id?: string;
+  /** Exact credit line, used for Openverse attribution. */
+  attribution?: string;
+  sourceUrl?: string;
+  licenceUrl?: string;
 };
 
 export type MusicBed = "none" | "tone" | "music";
@@ -22,7 +27,7 @@ export type MusicPlan = {
 /** Level the ducked bed sits at while someone is speaking. */
 export const MUSIC_UNDER_SPEECH_DB = -22;
 
-const MOODS = ["tense", "warm", "reflective", "driving", "quiet"];
+const MOODS = ["tense", "warm", "reflective", "driving", "quiet", "cinematic", "documentary", "tension", "epic", "ambient"];
 
 export function musicDirectory(): string {
   const override = process.env.STUDIO_MUSIC_DIR?.trim();
@@ -54,15 +59,39 @@ export function moodFromSoundtrack(text: string, explicit?: string): string {
   return found ?? "reflective";
 }
 
-export function pickTrack(tracks: MusicTrack[], mood: string, seed: string): MusicTrack | null {
+export function pickTrack(tracks: MusicTrack[], mood: string, seed: string, skipIds: string[] = []): MusicTrack | null {
   if (!tracks.length) return null;
+  const skipped = new Set(skipIds);
+  const pool = tracks.filter((track) => !skipped.has(track.id ?? track.file));
+  const usable = pool.length ? pool : tracks;
   const want = mood.trim().toLowerCase();
   if (want) {
-    const match = tracks.find((track) => track.mood.toLowerCase().includes(want));
+    const match = usable.find((track) => track.mood.toLowerCase().includes(want));
     if (match) return match;
   }
-  const index = [...seed].reduce((sum, char) => sum + char.charCodeAt(0), 0) % tracks.length;
-  return tracks[index] ?? tracks[0]!;
+  const index = [...seed].reduce((sum, char) => sum + char.charCodeAt(0), 0) % usable.length;
+  return usable[index] ?? usable[0]!;
+}
+
+/** Local files win. Openverse is only passed in when the folder had nothing usable. */
+export function selectMusic(input: {
+  local: MusicTrack[];
+  fetched: MusicTrack | null;
+  mode: "mock" | "live";
+  media: "fast" | "full";
+  mood: string;
+  seed: string;
+  skipIds?: string[];
+}): MusicPlan {
+  const tracks = input.local.length ? input.local : input.fetched ? [input.fetched] : [];
+  return planMusic({
+    mode: input.mode,
+    media: input.media,
+    tracks,
+    mood: input.mood,
+    seed: input.seed,
+    skipIds: input.skipIds,
+  });
 }
 
 export function planMusic(input: {
@@ -71,6 +100,7 @@ export function planMusic(input: {
   tracks: MusicTrack[];
   mood: string;
   seed: string;
+  skipIds?: string[];
 }): MusicPlan {
   if (input.media === "fast") {
     return {
@@ -80,13 +110,13 @@ export function planMusic(input: {
       credit: null,
     };
   }
-  const track = pickTrack(input.tracks, input.mood, input.seed);
+  const track = pickTrack(input.tracks, input.mood, input.seed, input.skipIds);
   if (track) {
-    const credit = `Music: ${track.title} — ${track.artist} — ${track.source} — ${track.licence}`;
+    const credit = track.attribution?.trim() || `Music: ${track.title} — ${track.artist} — ${track.source} — ${track.licence}`;
     return {
       track,
       bed: "music",
-      note: `Music under the narration is ${track.title} by ${track.artist}, ducked under the voice and rising in the gaps.`,
+      note: `Music under the narration is ${track.title} by ${track.artist} (${track.source}, ${track.licence}), ducked under the voice and rising in the gaps.`,
       credit,
     };
   }

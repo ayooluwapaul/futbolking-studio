@@ -6,7 +6,7 @@ Live clip search uses a Pexels key and a Pixabay key. Online clips also need `yt
 
 The script can mark a breath, a pause, and a gap, and a few original call lines. Eleven v4 turns the marks into audio tags. Call lines use a more excited stock voice (`ELEVENLABS_CALL_VOICE_ID` if you set one). They are not quotes of a commentator. Unchanged chapters are cached so a revision does not spend the characters again.
 
-Put licensed tracks in `music/`. See `music/README.md`. A full live cut ducks them under the voice. An empty folder means silence, not a hum. Retry Video after you add files. That does not call ElevenLabs.
+Put licensed tracks in `music/`. See `music/README.md`. A full live cut uses those first and ducks them under the voice. If the folder is empty it asks Openverse for a CC0, public domain, CC BY, or CC BY-SA instrumental, caches it, and prints the attribution. The Video gate can ask for a different track. Neither path calls ElevenLabs.
 
 Shots that need a real place can take a Wikimedia Commons photo, only when the licence is CC0, public domain, CC BY, or CC BY-SA. You approve or reject each one. The credit goes on screen and into the description. Crests, league logos, and agency sites are not used.
 

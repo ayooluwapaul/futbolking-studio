@@ -39,7 +39,8 @@ import { briefFromIdea, normaliseIdeas, sampleTrends, trendWindowHours } from ".
 import { ancestors, dependents } from "./pipeline";
 import { renderCard, renderCreditStrip, renderPoster } from "./poster";
 import { fetchCommonsStills, mockStills, stillCredits } from "./commons";
-import { moodFromSoundtrack, musicDirectory, planMusic, readMusicLibrary } from "./music";
+import { moodFromSoundtrack, musicDirectory, readMusicLibrary, selectMusic } from "./music";
+import { resolveOpenverseTrack } from "./openverse";
 import { CALL_VOICE, callProviderText, callVoiceId, chapterPlan, NARRATION_VOICE, narrationVoiceId, speechCacheKey, toProviderSpeech, type VoiceSettings } from "./pacing";
 import {
   assertLiveCredentials,
@@ -1300,6 +1301,15 @@ async function produceClips(state: JobState, config: ProviderConfig, dataDir: st
   };
 }
 
+function skippedMusicIds(state: JobState, feedback: string | null): string[] {
+  if (!feedback || !/skip-music|different track/i.test(feedback)) return [];
+  const number = state.stages.video.currentVersion;
+  if (number == null) return [];
+  const found = state.versions.find((item) => item.stage === "video" && item.version === number);
+  const content = found?.content as VideoContent | undefined;
+  return [...new Set([...(content?.musicSkipped ?? []), ...(content?.musicId ? [content.musicId] : [])])];
+}
+
 async function produceVideo(state: JobState, config: ProviderConfig, dataDir: string, source: VersionSource, feedback: string | null): Promise<ProducedPiece> {
   loadSkill("editor");
   const script = approved<ScriptContent>(state, "script");
@@ -1331,13 +1341,29 @@ async function produceVideo(state: JobState, config: ProviderConfig, dataDir: st
     path.join(root, relativeEdl),
     JSON.stringify({ shots: board.shots, note: board.footageNote, soundtrack: board.soundtrack, feedback: feedback ?? null }, null, 2),
   );
-  const music = planMusic({
+  const mood = moodFromSoundtrack(board.soundtrack, board.soundtrackMood);
+  const localTracks = readMusicLibrary(musicDirectory());
+  const skipIds = skippedMusicIds(state, feedback);
+  const fetched = localTracks.length || state.job.mode !== "live" || state.job.media !== "full"
+    ? null
+    : await resolveOpenverseTrack({
+        cacheDir: path.join(dataDir, "music-cache"),
+        mood,
+        skipIds,
+        fetchImpl: config.fetchImpl,
+      });
+  const music = selectMusic({
+    local: localTracks,
+    fetched,
     mode: state.job.mode,
     media: state.job.media,
-    tracks: readMusicLibrary(musicDirectory()),
-    mood: moodFromSoundtrack(board.soundtrack, board.soundtrackMood),
+    mood,
     seed: state.job.id,
+    skipIds,
   });
+  const musicNote = music.bed === "none" && state.job.mode === "live" && state.job.media === "full" && !localTracks.length
+    ? `${music.note} Openverse did not return a CC0, PDM, CC BY, or CC BY-SA instrumental.`
+    : music.note;
   let bed: string | undefined;
   let bedKind: "tone" | "music" | undefined;
   if (music.bed === "tone") {
@@ -1396,8 +1422,8 @@ async function produceVideo(state: JobState, config: ProviderConfig, dataDir: st
   const content: VideoContent = {
     previewNote:
       state.job.media === "fast"
-        ? `Short test picture at 1080p. The fast cut is a couple of seconds. The full narration is the audio file. ${music.note} Grok Imagine is not called on a fast test.`
-        : `A 1080p illustrated programme covering the full narration (${Math.round(pictureSeconds)} seconds). ${music.note} Match footage is not in this file. ${grokNote}`,
+        ? `Short test picture at 1080p. The fast cut is a couple of seconds. The full narration is the audio file. ${musicNote} Grok Imagine is not called on a fast test.`
+        : `A 1080p illustrated programme covering the full narration (${Math.round(pictureSeconds)} seconds). ${musicNote} Match footage is not in this file. ${grokNote}`,
     illustrativeClips: clips.map((clip) => ({ file: path.relative(root, clip.file), seconds: clip.seconds, model: clip.model })),
     sourcedClips: sourced.map((clip) => ({ id: clip.id, file: clip.file, risk: clip.risk, sourceUrl: clip.sourceUrl })),
     illustratedFilm: true,
@@ -1407,8 +1433,20 @@ async function produceVideo(state: JobState, config: ProviderConfig, dataDir: st
     captionFile: relativeVtt,
     edlFile: relativeEdl,
     footageCleared: false,
-    musicNote: music.note,
+    musicNote,
     ...(music.credit ? { musicCredit: music.credit } : {}),
+    ...(music.track
+      ? {
+          musicTitle: music.track.title,
+          musicArtist: music.track.artist,
+          musicSource: music.track.source,
+          musicLicence: music.track.licence,
+          ...(music.track.sourceUrl ? { musicSourceUrl: music.track.sourceUrl } : {}),
+          ...(music.track.licenceUrl ? { musicLicenceUrl: music.track.licenceUrl } : {}),
+          musicId: music.track.id ?? path.basename(music.track.file),
+          musicSkipped: skipIds,
+        }
+      : {}),
     photoCredits: photos.map((photo) => (photo.pageUrl ? `${photo.credit} — ${photo.pageUrl}` : photo.credit)),
   };
   const videoBytes = statSync(path.join(root, relativeVideo)).size;
