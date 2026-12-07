@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
+import { Agent, fetch as undiciFetch } from "undici";
 import { deskModel, imageModel, modelVendor, videoModel } from "./models";
 import { imageUsd, quoteLlm, ttsUsd, videoUsd } from "./pricing";
 
@@ -13,6 +14,8 @@ export type Usage = {
   seconds?: number;
   estimatedUsd: number;
   detail: string;
+  stopReason?: string;
+  thinkingTokens?: number;
 };
 
 export type FetchLike = typeof fetch;
@@ -150,6 +153,7 @@ export async function withRetry<T>(config: ProviderConfig, label: string, fn: ()
       return { value, attempts: attempt };
     } catch (error) {
       if (error instanceof ProviderRequestError && fatalClientStatus(error.status)) throw error;
+      if (error instanceof OutputBudgetError) throw error;
       last = error;
       if (attempt === 3) break;
       await config.sleep(attempt === 1 ? 50 : 100);
@@ -229,13 +233,73 @@ export function assertLiveCredentials() {
 
 type ChatResult = { text: string; usage: Usage };
 
-/** 8–12 ideas with sources and subjects run past 8,000 tokens. 16,000 leaves room for the list. */
+/** Non-Anthropic desks. Anthropic budgets are separate because thinking shares max_tokens. */
 export const TREND_MAX_OUTPUT_TOKENS = 16000;
+
+/**
+ * Accepted Anthropic output_config.effort values for adaptive thinking.
+ * low, medium, high, xhigh, and max. Anything else is sent as medium.
+ * A 400 that names effort is retried once at medium.
+ */
+export const ANTHROPIC_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
+export type AnthropicEffort = (typeof ANTHROPIC_EFFORTS)[number];
+
+const DEFAULT_EFFORT: Record<string, AnthropicEffort> = {
+  research: "high",
+  script: "high",
+  "script-revision": "high",
+  factcheck: "medium",
+  trends: "medium",
+  storyboard: "medium",
+  thumbnail: "medium",
+  metadata: "medium",
+  clips: "medium",
+};
+
+const ANTHROPIC_TOKEN_CAP = 128000;
+
+function deskEnvName(kind: string): string {
+  if (kind === "script-revision") return "SCRIPT";
+  return kind.toUpperCase().replace(/-/g, "_");
+}
+
+export function anthropicEffort(kind: string): AnthropicEffort {
+  const specific = process.env[`STUDIO_EFFORT_${deskEnvName(kind)}`];
+  const shared = process.env.STUDIO_ANTHROPIC_EFFORT;
+  const raw = (specific?.trim() || shared?.trim() || DEFAULT_EFFORT[kind] || "medium").toLowerCase();
+  return (ANTHROPIC_EFFORTS as readonly string[]).includes(raw) ? (raw as AnthropicEffort) : "medium";
+}
+
+export function anthropicMaxTokens(kind: string): number {
+  const specific = Number(process.env[`STUDIO_${deskEnvName(kind)}_MAX_TOKENS`]);
+  const shared = Number(process.env.STUDIO_ANTHROPIC_MAX_TOKENS);
+  const chosen = Number.isFinite(specific) && specific >= 1024 ? specific : Number.isFinite(shared) && shared >= 1024 ? shared : 0;
+  const fallback = kind === "script" || kind === "script-revision" ? 64000 : 32000;
+  return Math.min(ANTHROPIC_TOKEN_CAP, Math.round(chosen || fallback));
+}
 
 function maxOutputTokens(kind: string): number {
   if (kind === "trends") return TREND_MAX_OUTPUT_TOKENS;
   if (kind === "script" || kind === "script-revision") return 12000;
   return 8000;
+}
+
+function lowerEffort(effort: AnthropicEffort): AnthropicEffort {
+  const order: AnthropicEffort[] = ["max", "xhigh", "high", "medium", "low"];
+  const index = order.indexOf(effort);
+  return order[Math.min(order.length - 1, index + 1)] ?? "low";
+}
+
+export class OutputBudgetError extends Error {
+  readonly usage: Usage;
+  readonly raw: string;
+
+  constructor(message: string, usage: Usage, raw: string) {
+    super(message);
+    this.name = "OutputBudgetError";
+    this.usage = usage;
+    this.raw = raw;
+  }
 }
 
 const TREND_JSON_SCHEMA = {
@@ -377,56 +441,120 @@ export async function completeText(config: ProviderConfig, system: string, user:
   throw new Error(`No adapter for model ${model}. Set STUDIO_${kind.toUpperCase()}_MODEL to a Claude, Gemini, GPT, or Grok model, or set LLM_BASE_URL.`);
 }
 
+const anthropicAgent = new Agent({
+  headersTimeout: 15 * 60 * 1000,
+  bodyTimeout: 15 * 60 * 1000,
+  connectTimeout: 30_000,
+});
+
 async function anthropic(config: ProviderConfig, system: string, user: string, kind: string, model: string): Promise<ChatResult> {
   if (!process.env.ANTHROPIC_API_KEY) {
     throw new Error(`${kind} is set to ${model}, which needs ANTHROPIC_API_KEY.`);
   }
-  const response = await config.fetchImpl("https://api.anthropic.com/v1/messages", {
-    method: "POST",
+  let effort = anthropicEffort(kind);
+  let maxTokens = anthropicMaxTokens(kind);
+  let clamped = false;
+  let effortFallback = false;
+  let budgetRetry = false;
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    const response = await anthropicFetch(config, anthropicBody(kind, model, system, user, effort, maxTokens));
+    if (!response.ok) {
+      const failure = await providerFailure(response, "Anthropic");
+      if (failure.status === 400 && /max_tokens/i.test(failure.message) && !clamped) {
+        clamped = true;
+        maxTokens = Math.max(4096, Math.floor(maxTokens / 2));
+        continue;
+      }
+      if (failure.status === 400 && /effort/i.test(failure.message) && !effortFallback) {
+        effortFallback = true;
+        effort = "medium";
+        continue;
+      }
+      throw new ProviderRequestError(failure.message, failure.status);
+    }
+    const streamed = await readAnthropicMessage(response);
+    const text = streamed.visible;
+    const usage = anthropicUsage(kind, model, streamed);
+    if (streamed.stopReason === "max_tokens" && !budgetRetry) {
+      budgetRetry = true;
+      effort = lowerEffort(effort);
+      maxTokens = Math.min(ANTHROPIC_TOKEN_CAP, maxTokens * 2);
+      continue;
+    }
+    if (streamed.stopReason === "max_tokens") {
+      throw new OutputBudgetError(budgetMessage(kind, streamed), usage, text);
+    }
+    return { text, usage };
+  }
+  throw new Error(`Anthropic could not complete ${kind}.`);
+}
+
+function anthropicBody(kind: string, model: string, system: string, user: string, effort: AnthropicEffort, maxTokens: number) {
+  return JSON.stringify({
+    model,
+    max_tokens: maxTokens,
+    stream: true,
+    thinking: { type: "adaptive" },
+    output_config: { effort },
+    system,
+    messages: [
+      {
+        role: "user",
+        content:
+          kind === "trends"
+            ? `${user}\n\nCall the record_ideas tool with the ideas. If you do not call a tool, return only the JSON object.`
+            : user,
+      },
+    ],
+    ...(kind === "trends"
+      ? {
+          tools: [
+            {
+              name: "record_ideas",
+              description: "Record the football video ideas as JSON.",
+              input_schema: TREND_JSON_SCHEMA,
+            },
+          ],
+          tool_choice: { type: "auto" },
+        }
+      : {}),
+  });
+}
+
+async function anthropicFetch(config: ProviderConfig, body: string): Promise<Response> {
+  const init = {
+    method: "POST" as const,
     headers: {
       "content-type": "application/json",
       "x-api-key": process.env.ANTHROPIC_API_KEY ?? "",
       "anthropic-version": "2023-06-01",
     },
-    body: JSON.stringify({
-      model,
-      max_tokens: maxOutputTokens(kind),
-      system,
-      messages: [
-        {
-          role: "user",
-          content:
-            kind === "trends"
-              ? `${user}\n\nCall the record_ideas tool with the ideas. If you do not call a tool, return only the JSON object.`
-              : user,
-        },
-      ],
-      ...(kind === "trends"
-        ? {
-            tools: [
-              {
-                name: "record_ideas",
-                description: "Record the football video ideas as JSON.",
-                input_schema: TREND_JSON_SCHEMA,
-              },
-            ],
-            tool_choice: { type: "auto" },
-          }
-        : {}),
-    }),
-  });
-  if (!response.ok) await throwProviderError(response, "Anthropic");
-  const body = (await response.json()) as {
-    content?: { type?: string; text?: string; input?: unknown }[];
-    usage?: { input_tokens?: number; output_tokens?: number };
+    body,
+    signal: AbortSignal.timeout(15 * 60 * 1000),
   };
-  const text = anthropicText(body.content);
-  const inputTokens = body.usage?.input_tokens ?? 0;
-  const outputTokens = body.usage?.output_tokens ?? 0;
-  return {
-    text,
-    usage: usageFor(kind, "anthropic", model, inputTokens, outputTokens),
-  };
+  if (config.fetchImpl === globalThis.fetch) {
+    return (await undiciFetch("https://api.anthropic.com/v1/messages", {
+      ...init,
+      dispatcher: anthropicAgent,
+    })) as unknown as Response;
+  }
+  return config.fetchImpl("https://api.anthropic.com/v1/messages", init);
+}
+
+function budgetMessage(kind: string, streamed: AnthropicStream): string {
+  return `Claude used its whole output budget thinking; raise ${maxTokenEnv(kind)} or lower effort. stop_reason=${streamed.stopReason}. thinking_tokens=${streamed.thinkingTokens}. output_tokens=${streamed.outputTokens}.`;
+}
+
+function maxTokenEnv(kind: string): string {
+  return `STUDIO_${deskEnvName(kind)}_MAX_TOKENS`;
+}
+
+function anthropicUsage(kind: string, model: string, streamed: AnthropicStream): Usage {
+  const usage = usageFor(kind, "anthropic", model, streamed.inputTokens, streamed.outputTokens);
+  usage.stopReason = streamed.stopReason ?? undefined;
+  usage.thinkingTokens = streamed.thinkingTokens;
+  usage.detail = `${usage.detail} stop_reason=${streamed.stopReason ?? "unknown"}. thinking_tokens=${streamed.thinkingTokens}. output_tokens=${streamed.outputTokens}.`;
+  return usage;
 }
 
 async function gemini(config: ProviderConfig, system: string, user: string, kind: string, model: string): Promise<ChatResult> {
@@ -702,6 +830,97 @@ function usageFor(kind: string, provider: string, model: string, inputTokens: nu
       ? `Live call, ${kind}. Estimate from the published list price, not an invoice.`
       : `Live call, ${kind}, on ${model}. This model is not in the price table, so the estimate is $0 rather than a made-up rate.`,
   };
+}
+
+type AnthropicStream = {
+  visible: string;
+  stopReason: string | null;
+  inputTokens: number;
+  outputTokens: number;
+  thinkingTokens: number;
+};
+
+async function readAnthropicMessage(response: Response): Promise<AnthropicStream> {
+  const contentType = response.headers?.get?.("content-type") ?? "";
+  if (response.body && contentType.includes("text/event-stream")) {
+    return readAnthropicSse(response.body);
+  }
+  const body = (await response.json()) as {
+    content?: { type?: string; text?: string; input?: unknown }[];
+    stop_reason?: string | null;
+    usage?: { input_tokens?: number; output_tokens?: number; output_tokens_details?: { thinking_tokens?: number } };
+  };
+  return {
+    visible: anthropicText(body.content),
+    stopReason: body.stop_reason ?? null,
+    inputTokens: body.usage?.input_tokens ?? 0,
+    outputTokens: body.usage?.output_tokens ?? 0,
+    thinkingTokens: body.usage?.output_tokens_details?.thinking_tokens ?? 0,
+  };
+}
+
+async function readAnthropicSse(body: ReadableStream<Uint8Array>): Promise<AnthropicStream> {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let pending = "";
+  const streamed: AnthropicStream = { visible: "", stopReason: null, inputTokens: 0, outputTokens: 0, thinkingTokens: 0 };
+  let text = "";
+  let toolJson = "";
+  const take = (block: string) => {
+    const data = block
+      .split("\n")
+      .filter((line) => line.startsWith("data:"))
+      .map((line) => line.slice(5).trim())
+      .join("");
+    if (!data || data === "[DONE]") return;
+    let event: {
+      type?: string;
+      message?: { usage?: { input_tokens?: number } };
+      delta?: { type?: string; text?: string; partial_json?: string; stop_reason?: string | null };
+      usage?: { output_tokens?: number; output_tokens_details?: { thinking_tokens?: number } };
+    };
+    try {
+      event = JSON.parse(data) as typeof event;
+    } catch {
+      return;
+    }
+    if (event.type === "message_start") streamed.inputTokens = event.message?.usage?.input_tokens ?? streamed.inputTokens;
+    if (event.type === "content_block_delta") {
+      if (event.delta?.type === "text_delta" && event.delta.text) text += event.delta.text;
+      if (event.delta?.type === "input_json_delta" && event.delta.partial_json) toolJson += event.delta.partial_json;
+    }
+    if (event.type === "message_delta") {
+      streamed.stopReason = event.delta?.stop_reason ?? streamed.stopReason;
+      streamed.outputTokens = event.usage?.output_tokens ?? streamed.outputTokens;
+      streamed.thinkingTokens = event.usage?.output_tokens_details?.thinking_tokens ?? streamed.thinkingTokens;
+    }
+  };
+  while (true) {
+    const chunk = await reader.read();
+    if (chunk.done) break;
+    pending += decoder.decode(chunk.value, { stream: true });
+    const blocks = pending.split(/\n\n/);
+    pending = blocks.pop() ?? "";
+    for (const block of blocks) take(block);
+  }
+  if (pending.trim()) take(pending);
+  const tool = toolJson.trim();
+  streamed.visible = tool && tool !== "{}" ? tool : text;
+  return streamed;
+}
+
+async function providerFailure(response: Response, name: string): Promise<{ status: number; message: string }> {
+  let detail = "";
+  try {
+    const raw = await response.text();
+    const body = JSON.parse(raw) as { error?: { message?: string } | string; message?: string };
+    if (typeof body.error === "string") detail = body.error;
+    else if (body.error && typeof body.error.message === "string") detail = body.error.message;
+    else if (typeof body.message === "string") detail = body.message;
+  } catch {
+    detail = "";
+  }
+  return { status: response.status, message: detail ? `${name} returned ${response.status}: ${detail}` : `${name} returned ${response.status}.` };
 }
 
 function anthropicText(content: { type?: string; text?: string; input?: unknown }[] | undefined): string {
