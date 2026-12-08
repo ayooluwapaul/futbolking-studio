@@ -158,25 +158,26 @@ export function normaliseThumbnails(
 
 export function normaliseMetadata(text: string, script: ScriptContent, topic: TopicCandidate): MetadataContent {
   const fallback = buildMetadata(script, topic);
-  const parsed = readObject(text) as Partial<MetadataContent>;
-  const titles = Array.isArray(parsed.titles)
-    ? parsed.titles.filter((title) => title && typeof title.text === "string" && title.text.trim())
-    : [];
+  const parsed = readObject(text) as Partial<MetadataContent> & { titles?: unknown; chapters?: unknown; licensing?: Record<string, unknown> };
+  const titles = readTitles(parsed.titles);
   if (!titles.length) throw new Error("Metadata JSON had no titles.");
   if (!titles.some((title) => title.recommended)) titles[0]!.recommended = true;
-  const chapters = Array.isArray(parsed.chapters)
-    ? parsed.chapters.filter((chapter) => chapter && typeof chapter.label === "string" && Number.isFinite(chapter.seconds))
-    : [];
+  const chapters = readChapters(parsed.chapters);
+  const scrubbed = typeof parsed.description === "string" ? scrubDescription(parsed.description) : { text: "", dropped: [] as string[] };
+  const description = scrubbed.text.trim().length > 80 ? scrubbed.text.trim() : fallback.description;
+  const sourceWarning = scrubbed.dropped.length
+    ? `Fix the source link before you publish. ${scrubbed.dropped.length} description URL${scrubbed.dropped.length === 1 ? "" : "s"} looked broken and ${scrubbed.dropped.length === 1 ? "was" : "were"} removed.`
+    : "";
   return {
-    titles: titles.map((title) => ({ text: title.text.trim(), recommended: Boolean(title.recommended), note: title.note ?? "" })),
-    description: typeof parsed.description === "string" && parsed.description.trim().length > 80 ? parsed.description : fallback.description,
+    titles,
+    description,
     tags: Array.isArray(parsed.tags) && parsed.tags.length ? parsed.tags.map(String).slice(0, 15) : fallback.tags,
     hashtags: Array.isArray(parsed.hashtags) && parsed.hashtags.length ? parsed.hashtags.map(String).slice(0, 6) : fallback.hashtags,
     chapters: chapters.length >= 4 ? chapters : fallback.chapters,
     publishing: {
       ...fallback.publishing,
       ...(parsed.publishing ?? {}),
-      doNot: Array.from(new Set([...(fallback.publishing.doNot ?? []), ...((parsed.publishing?.doNot ?? []) as string[])])),
+      doNot: Array.from(new Set([...(fallback.publishing.doNot ?? []), ...((parsed.publishing?.doNot ?? []) as string[]), ...(sourceWarning ? [sourceWarning] : [])])),
     },
     licensing: {
       ...fallback.licensing,
@@ -187,6 +188,86 @@ export function normaliseMetadata(text: string, script: ScriptContent, topic: To
       verdict: fallback.licensing.verdict,
     },
   };
+}
+
+function readTitles(raw: unknown): MetadataContent["titles"] {
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap((item) => {
+    const text = titleText(item);
+    if (!text) return [];
+    const record = item && typeof item === "object" ? (item as Record<string, unknown>) : {};
+    return [{ text, recommended: Boolean(record.recommended), note: typeof record.note === "string" ? record.note : "" }];
+  });
+}
+
+function titleText(value: unknown): string {
+  if (typeof value === "string") return value.trim();
+  if (!value || typeof value !== "object") return "";
+  const record = value as Record<string, unknown>;
+  for (const key of ["text", "title", "name"]) {
+    if (typeof record[key] === "string" && record[key].trim()) return record[key].trim();
+  }
+  return "";
+}
+
+function readChapters(raw: unknown): MetadataContent["chapters"] {
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap((item) => {
+    if (!item || typeof item !== "object") return [];
+    const record = item as Record<string, unknown>;
+    const label = firstString(record, ["label", "title", "name"]);
+    const seconds = firstClock(record, ["seconds", "start", "time"]);
+    if (!label || seconds == null) return [];
+    return [{ label, seconds }];
+  });
+}
+
+function firstString(record: Record<string, unknown>, keys: string[]): string {
+  for (const key of keys) {
+    if (typeof record[key] === "string" && record[key].trim()) return record[key].trim();
+  }
+  return "";
+}
+
+function firstClock(record: Record<string, unknown>, keys: string[]): number | null {
+  for (const key of keys) {
+    const parsed = parseClock(record[key]);
+    if (parsed != null) return parsed;
+  }
+  return null;
+}
+
+function parseClock(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value) && value >= 0) return value;
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (/^\d+(\.\d+)?$/.test(trimmed)) return Number(trimmed);
+  const parts = trimmed.split(":").map((part) => Number(part));
+  if (parts.length < 2 || parts.length > 3 || parts.some((part) => !Number.isFinite(part) || part < 0)) return null;
+  if (parts.length === 2) return parts[0]! * 60 + parts[1]!;
+  return parts[0]! * 3600 + parts[1]! * 60 + parts[2]!;
+}
+
+/** A description line that is only a URL, and that URL is too long or stuffed with encoded spaces. */
+export function brokenSourceLine(line: string): boolean {
+  const trimmed = line.trim().replace(/^[-*]\s*/, "");
+  if (!/^https?:\/\//i.test(trimmed)) return false;
+  const url = trimmed.replace(/[),.;]+$/, "");
+  if (/\s/.test(url)) return false;
+  if (url.length > 200) return true;
+  const pathStart = url.replace(/^https?:\/\//i, "").indexOf("/");
+  const rawPath = pathStart < 0 ? "" : url.replace(/^https?:\/\//i, "").slice(pathStart).split(/[?#]/)[0] ?? "";
+  return (rawPath.match(/%20/gi) ?? []).length >= 5;
+}
+
+export function scrubDescription(description: string): { text: string; dropped: string[] } {
+  const dropped: string[] = [];
+  const lines = description.split("\n").filter((line) => {
+    if (!brokenSourceLine(line)) return true;
+    dropped.push(line.trim());
+    return false;
+  });
+  return { text: lines.join("\n").trim(), dropped };
 }
 
 export function illustrativePrompt(picture: string): string {
