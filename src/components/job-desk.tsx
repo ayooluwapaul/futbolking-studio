@@ -341,6 +341,7 @@ export function JobDesk({ id }: { id: string }) {
                 onDifferentTrack={() => act({ action: "regenerate", feedback: "skip-music" })}
                 onRoughPreview={() => act({ action: "regenerate", feedback: "rough-preview" })}
                 onRefresh={() => void load()}
+                onFixAspect={() => void fetch(`/api/jobs/${id}/thumbnails/frame`, { method: "POST" }).then(() => load())}
               />
             ) : (
               <p className="text-muted">Nothing here yet. Earlier gates still have to be approved.</p>
@@ -605,6 +606,7 @@ function Preview({
   onDifferentTrack,
   onRoughPreview,
   onRefresh,
+  onFixAspect,
 }: {
   id: string;
   selected: StageKey;
@@ -619,6 +621,7 @@ function Preview({
   onDifferentTrack: () => void;
   onRoughPreview: () => void;
   onRefresh: () => void;
+  onFixAspect: () => void;
 }) {
   const asset = (kind: string) => version.assets.find((item) => item.kind === kind);
   if (selected === "research") {
@@ -869,12 +872,23 @@ function Preview({
         <p className="text-sm text-muted">{content.direction}</p>
         <p className="mt-1 text-sm text-muted">{content.nicheNote}</p>
         <p className="mt-1 text-sm text-muted">{content.likenessNote}</p>
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
+          <p className="text-sm text-muted">YouTube frame 1280×720.</p>
+          <Button size="sm" variant="outline" onClick={onFixAspect}>
+            Fix aspect ratio
+          </Button>
+        </div>
         <div className="mt-4 grid gap-3 sm:grid-cols-2">
           {content.variants.map((variant) => (
             <figure key={variant.id} className="overflow-hidden rounded-2xl border border-line">
-              {variant.file && <img src={`/api/jobs/${id}/assets/${variant.file}`} alt={variant.overlayWords.join(" ")} />}
+              {variant.file && (
+                <div className="aspect-video overflow-hidden bg-ink">
+                  <img className="h-full w-full object-cover" src={`/api/jobs/${id}/assets/${variant.file}`} alt={variant.overlayWords.join(" ")} />
+                </div>
+              )}
               <figcaption className="px-3 py-2 text-sm">
                 {variant.label}: {variant.overlayWords.join(" ")}
+                <span className="ml-2 text-muted">1280×720</span>
                 {selected === "thumbnail_concepts" && (
                   <button className="ml-2 text-accent" type="button" onClick={() => setFavouriteId(variant.id)}>
                     Favour this

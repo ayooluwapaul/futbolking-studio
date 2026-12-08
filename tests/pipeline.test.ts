@@ -93,7 +93,7 @@ describe("FutbolKing pipeline", () => {
     }
     expect(listing).toContain(".wav");
     expect(listing).toContain("EDITOR-BRIEF.md");
-    expect(listing).toContain(".png");
+    expect(listing).toContain(".jpg");
     await expect(app.act(done.job.id, { action: "approve", stage: "package", packageAck: true })).rejects.toThrow();
     app.close();
   });

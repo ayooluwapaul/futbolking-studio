@@ -141,7 +141,7 @@ export function normaliseThumbnails(
         label: variant.label?.trim() || (phase === "concepts" ? `Concept ${index + 1}` : `Final ${index + 1}`),
         overlayWords: words.slice(0, 3),
         subjectCount: 1 as const,
-        prompt: `${variant.prompt ?? `Editorial poster, words: ${words.join(" ")}`}. One original illustrated figure, not a real footballer, no club crest, no other text.`,
+        prompt: `${variant.prompt ?? `Editorial poster, words: ${words.join(" ")}`}. 16:9 widescreen. One original illustrated figure, not a real footballer, no club crest, no other text. Keep the words and the figure inside the central safe area, with a clear margin at the top and bottom and an empty bottom-right corner.`,
       };
     })
     .filter((variant): variant is ThumbnailContent["variants"][number] => variant != null);

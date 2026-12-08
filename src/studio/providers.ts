@@ -730,7 +730,7 @@ async function tavilySearch(config: ProviderConfig, query: string): Promise<{ no
 }
 
 const IMAGE_SAFETY =
-  " Original illustration, not a photograph of a real footballer, no named player's face, no club crest, no league badge, no sponsor logo.";
+  " Original illustration, not a photograph of a real footballer, no named player's face, no club crest, no league badge, no sponsor logo. Compose for a 16:9 widescreen frame. Keep the overlay words and the subject inside the central safe area. Leave a clear margin at the top and the bottom, because the picture is cropped from 3:2. Keep the bottom-right corner empty, because YouTube's timestamp covers it.";
 
 export async function generateImage(config: ProviderConfig, prompt: string): Promise<Buffer> {
   const model = imageModel();

@@ -341,7 +341,7 @@ export function thumbnailDirection(topic: TopicCandidate, phase: "concepts" | "f
       label: phase === "concepts" ? `Concept ${index + 1}` : `Final ${index + 1}`,
       overlayWords: words,
       subjectCount: 1 as const,
-      prompt: `Editorial football poster, single original illustrated figure, not a real person, no club crest, bold words: ${words.join(" ")}. Dark paper, one accent colour.`,
+      prompt: `Editorial football poster, 16:9 widescreen, single original illustrated figure, not a real person, no club crest, bold words: ${words.join(" ")}. Words and figure inside the central safe area, clear margin at the top and bottom, empty bottom-right corner. Dark paper, one accent colour.`,
     })),
   };
 }
