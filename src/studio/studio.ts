@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
 import {
@@ -40,6 +40,7 @@ import { askForJson, extractJson } from "./model-json";
 import { briefFromIdea, normaliseIdeas, sampleTrends, trendWindowHours } from "./trends";
 import { ancestors, dependents } from "./pipeline";
 import { renderCard, renderCreditStrip, renderPoster } from "./poster";
+import { frameStoredThumbnails, frameYoutubeThumbnail } from "./thumbnail-frame";
 import { fetchCommonsStills, mockStills, stillCredits } from "./commons";
 import { moodFromSoundtrack, musicDirectory, readMusicLibrary, selectMusic } from "./music";
 import { resolveOpenverseTrack } from "./openverse";
@@ -370,6 +371,17 @@ export function openStudio(options: StudioOptions) {
       pushEvent(state, "video", "info", "The editor's finished film was uploaded. QA can check it. ElevenLabs and xAI were not called.");
       refresh(state);
       store.save(state);
+      return state;
+    },
+    async fixThumbnailFrames(id: string, force = false) {
+      const state = must(id);
+      const root = path.join(dataDir, "jobs", id);
+      const changed = await frameStoredThumbnails(root, state.versions, force);
+      if (changed) {
+        pushEvent(state, "thumbnail", "info", "Thumbnails were fitted to 1280×720. The image model was not called.");
+        refresh(state);
+        store.save(state);
+      }
       return state;
     },
     openHandoffFolder(id: string) {
@@ -1166,21 +1178,26 @@ async function produceThumbs(
   const assets: AssetRef[] = [];
   const dir = path.join(dataDir, "jobs", state.job.id, "thumbs");
   ensureDir(dir);
-  for (let index = 0; index < content.variants.length; index += 1) {
+    for (let index = 0; index < content.variants.length; index += 1) {
     const variant = content.variants[index]!;
-    const relative = `thumbs/${phase}-v${version}-${index + 1}.png`;
-    const file = path.join(dataDir, "jobs", state.job.id, relative);
+    const stem = `thumbs/${phase}-v${version}-${index + 1}`;
+    const rawRel = `${stem}-raw.png`;
+    const jpgRel = `${stem}.jpg`;
+    const raw = path.join(dataDir, "jobs", state.job.id, rawRel);
+    const jpg = path.join(dataDir, "jobs", state.job.id, jpgRel);
     if (state.job.mode === "live" && (process.env.OPENAI_API_KEY || process.env.FAL_KEY)) {
-      const png = await generateImage(config, variant.prompt);
-      writeFileSync(file, png);
+      writeFileSync(`${raw}.src`, await generateImage(config, variant.prompt));
+      await frameYoutubeThumbnail(`${raw}.src`, jpg, raw);
+      unlinkSync(`${raw}.src`);
     } else if (state.job.mode === "live") {
       throw new Error("Live thumbnails need OPENAI_API_KEY for GPT Image, or FAL_KEY. Mock mode paints original posters without a key.");
     } else {
-      writeFileSync(file, renderPoster({ words: variant.overlayWords, kicker: topic.mustName[0] ?? "STORY", variant: index + (phase === "finals" ? 1 : 0) }));
+      writeFileSync(raw, renderPoster({ words: variant.overlayWords, kicker: topic.mustName[0] ?? "STORY", variant: index + (phase === "finals" ? 1 : 0) }));
+      await frameYoutubeThumbnail(raw, jpg, raw);
     }
-    variant.file = relative;
-    const bytes = statSync(file).size;
-    assets.push({ path: relative, kind: "image", bytes, label: variant.label });
+    variant.file = jpgRel;
+    const bytes = statSync(jpg).size;
+    assets.push({ path: jpgRel, kind: "image", bytes, label: variant.label });
   }
   const usage = mockImageUsage(content.variants.length);
   if (state.job.mode === "mock") usage.detail = "Original posters painted in the studio. The figure is what GPT Image 2.6 Sunburst would have cost. It was not charged.";
@@ -1399,6 +1416,7 @@ async function produceVideo(
   const broll = existsSync(brollDir)
     ? readdirSync(brollDir).filter((name) => /^broll-.*\.mp4$/i.test(name)).map((name) => ({ file: path.join(brollDir, name), title: name }))
     : [];
+  await frameStoredThumbnails(root, state.versions);
   const thumbs = approvedIfReady<ThumbnailContent>(state, "thumbnail") ?? approvedIfReady<ThumbnailContent>(state, "thumbnail_concepts");
   const meta = approvedIfReady<MetadataContent>(state, "metadata");
   const recommended = meta?.titles.find((title) => title.recommended) ?? meta?.titles[0];
@@ -1659,6 +1677,7 @@ function produceQa(state: JobState, dataDir: string): ProducedPiece {
 async function producePackage(state: JobState, dataDir: string): Promise<ProducedPiece> {
   const version = (state.stages.package.currentVersion ?? 0) + 1;
   const root = path.join(dataDir, "jobs", state.job.id);
+  await frameStoredThumbnails(root, state.versions);
   const staging = path.join(root, "package", `staging-v${version}`);
   mkdirSync(staging, { recursive: true });
   const script = approved<ScriptContent>(state, "script");
